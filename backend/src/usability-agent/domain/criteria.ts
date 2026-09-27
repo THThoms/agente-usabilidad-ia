@@ -212,3 +212,33 @@ export const RESULT_POINTS: Record<ComplianceResult, number | null> = {
   'No cumple': 0,
   'No verificable': null,
 };
+
+export const COMPLIANCE_RESULTS: ComplianceResult[] = ['Cumple', 'Cumple parcialmente', 'No cumple', 'No verificable'];
+
+/**
+ * Pesos del puntaje global. Única fuente de verdad: los usan el backend, el Excel y el PDF.
+ * Deben sumar 1.
+ */
+export const SCORE_WEIGHTS = { nielsen: 0.35, gestalt: 0.2, iso: 0.1, accessibility: 0.25, courseMatrix: 0.1 } as const;
+
+export const SCORE_SECTION_LABELS: Record<keyof typeof SCORE_WEIGHTS, string> = {
+  nielsen: 'Nielsen',
+  gestalt: 'Gestalt',
+  iso: 'ISO 9241-210',
+  accessibility: 'Accesibilidad',
+  courseMatrix: 'Matriz',
+};
+
+export type ScoreLevel = 'Excelente' | 'Bueno' | 'Regular' | 'Deficiente';
+
+export function levelOf(score: number): ScoreLevel {
+  return score >= 85 ? 'Excelente' : score >= 70 ? 'Bueno' : score >= 50 ? 'Regular' : 'Deficiente';
+}
+
+/** "Nielsen 35 %, Accesibilidad 25 %, …" ordenado de mayor a menor peso. */
+export function weightsDescription(): string {
+  return (Object.entries(SCORE_WEIGHTS) as [keyof typeof SCORE_WEIGHTS, number][])
+    .sort((a, b) => b[1] - a[1])
+    .map(([k, w]) => `${SCORE_SECTION_LABELS[k]} ${Math.round(w * 100)} %`)
+    .join(', ');
+}

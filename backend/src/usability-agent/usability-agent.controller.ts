@@ -1,21 +1,39 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Res, UsePipes, ValidationPipe } from '@nestjs/common';
+import {
+  Body, Controller, Delete, Get, HttpCode, MessageEvent, NotFoundException, Param, ParseEnumPipe, ParseIntPipe, ParseUUIDPipe, Post, Res,
+  Sse, UseGuards, UsePipes, ValidationPipe,
+} from '@nestjs/common';
+import { ThrottlerGuard } from '@nestjs/throttler';
 import type { Response } from 'express';
+import { map, Observable } from 'rxjs';
 import { EvaluateUrlDto } from './dto/evaluate-url.dto';
 import { ExcelReportService } from './services/excel-report.service';
+import { PdfReportService } from './services/pdf-report.service';
 import { UsabilityAgentService } from './services/usability-agent.service';
+
+enum Device {
+  desktop = 'desktop',
+  mobile = 'mobile',
+}
 
 @Controller('usability-agent')
 export class UsabilityAgentController {
   constructor(
     private readonly agent: UsabilityAgentService,
     private readonly excel: ExcelReportService,
+    private readonly pdf: PdfReportService,
   ) {}
 
-  /** Ejecuta la evaluación completa de una URL y devuelve el informe en JSON. */
+  /**
+   * Inicia la evaluación y responde de inmediato (202) con el id del trabajo.
+   * El progreso se sigue en GET evaluations/:id/events (SSE) o evaluations/:id/status.
+   * Limitado por IP (USABILITY_RATE_LIMIT por minuto).
+   */
   @Post('evaluations')
+  @HttpCode(202)
+  @UseGuards(ThrottlerGuard)
   @UsePipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
   evaluate(@Body() dto: EvaluateUrlDto) {
-    return this.agent.evaluate(dto.url);
+    return this.agent.start(dto.url, dto.steps ?? []);
   }
 
   @Get('evaluations')
@@ -25,34 +43,92 @@ export class UsabilityAgentController {
 
   @Get('evaluations/:id')
   get(@Param('id', ParseUUIDPipe) id: string) {
-    return this.agent.get(id).report;
+    return this.agent.getReport(id);
   }
 
-  /** Descarga el Excel con las evaluaciones hechas. */
+  @Delete('evaluations/:id')
+  @HttpCode(204)
+  async remove(@Param('id', ParseUUIDPipe) id: string) {
+    await this.agent.delete(id);
+  }
+
+  @Get('evaluations/:id/status')
+  status(@Param('id', ParseUUIDPipe) id: string) {
+    return this.agent.status(id);
+  }
+
+  /** Progreso real de la evaluación (Server-Sent Events). */
+  @Sse('evaluations/:id/events')
+  events(@Param('id', ParseUUIDPipe) id: string): Observable<MessageEvent> {
+    return this.agent.watch(id).pipe(map((state) => ({ data: state })));
+  }
+
+  /** Descarga el Excel (de una página o de un recorrido completo). */
   @Get('evaluations/:id/excel')
   async excelFile(@Param('id', ParseUUIDPipe) id: string, @Res() res: Response) {
-    const { report, desktopScreenshot, mobileScreenshot } = this.agent.get(id);
-    const buffer = await this.excel.build(report, desktopScreenshot, mobileScreenshot);
-    const host = safeName(new URL(report.finalUrl).hostname);
-    const date = new Date(report.createdAt).toLocaleDateString('en-CA'); // AAAA-MM-DD, zona horaria del servidor
-    res.set({
-      'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'Content-Disposition': `attachment; filename="Evaluacion_Usabilidad_${host}_${date}.xlsx"`,
-      'Content-Length': buffer.length,
-      // Permite que el frontend (otro origen) lea el nombre del archivo
-      'Access-Control-Expose-Headers': 'Content-Disposition',
-    });
-    res.end(buffer);
+    const data = await this.agent.getForExport(id);
+    const type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    if ('journey' in data) {
+      sendFile(res, await this.excel.buildJourney(data.journey, data.pages), type, fileName(data.journey, 'xlsx', 'Recorrido'));
+    } else {
+      const { report, desktopScreenshot, mobileScreenshot } = data.page;
+      sendFile(res, await this.excel.build(report, desktopScreenshot, mobileScreenshot, { desktop: data.page.desktopSections, mobile: data.page.mobileSections }), type, fileName(report, 'xlsx'));
+    }
+  }
+
+  /** Descarga el informe en PDF (para adjuntarlo al informe del curso). */
+  @Get('evaluations/:id/pdf')
+  async pdfFile(@Param('id', ParseUUIDPipe) id: string, @Res() res: Response) {
+    const data = await this.agent.getForExport(id);
+    if ('journey' in data) {
+      sendFile(res, await this.pdf.buildJourney(data.journey, data.pages), 'application/pdf', fileName(data.journey, 'pdf', 'Recorrido'));
+    } else {
+      const { report, desktopScreenshot, mobileScreenshot } = data.page;
+      sendFile(res, await this.pdf.build(data.page), 'application/pdf', fileName(report, 'pdf'));
+    }
   }
 
   @Get('evaluations/:id/screenshot/:device')
-  screenshot(@Param('id', ParseUUIDPipe) id: string, @Param('device') device: string, @Res() res: Response) {
-    const e = this.agent.get(id);
-    res.set('Content-Type', 'image/jpeg');
-    res.end(device === 'mobile' ? e.mobileScreenshot : e.desktopScreenshot);
+  async screenshot(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('device', new ParseEnumPipe(Device)) device: Device,
+    @Res() res: Response,
+  ) {
+    const img = await this.agent.screenshot(id, device);
+    if (!img) throw new NotFoundException('Captura no encontrada.');
+    res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' });
+    res.end(img);
+  }
+
+  /** Sección n (desde 1) de la captura: una pantalla por imagen, en alta resolución. */
+  @Get('evaluations/:id/screenshot/:device/:section')
+  async screenshotSection(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('device', new ParseEnumPipe(Device)) device: Device,
+    @Param('section', ParseIntPipe) section: number,
+    @Res() res: Response,
+  ) {
+    if (section < 1 || section > 20) throw new NotFoundException('Sección no encontrada.');
+    const img = await this.agent.screenshot(id, device, section);
+    if (!img) throw new NotFoundException('Sección no encontrada.');
+    res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' });
+    res.end(img);
   }
 }
 
-function safeName(s: string) {
-  return s.replace(/[^a-z0-9.-]/gi, '_');
+function fileName(report: { url: string; finalUrl?: string; createdAt: string }, ext: string, kind = 'Evaluacion') {
+  const host = new URL(report.finalUrl ?? report.url).hostname.replace(/[^a-z0-9.-]/gi, '_');
+  const date = new Date(report.createdAt).toLocaleDateString('en-CA'); // AAAA-MM-DD, zona horaria del servidor
+  return `${kind}_Usabilidad_${host}_${date}.${ext}`;
+}
+
+function sendFile(res: Response, buffer: Buffer, type: string, name: string) {
+  res.set({
+    'Content-Type': type,
+    'Content-Disposition': `attachment; filename="${name}"`,
+    'Content-Length': buffer.length,
+    // Permite que el frontend (otro origen) lea el nombre del archivo
+    'Access-Control-Expose-Headers': 'Content-Disposition',
+  });
+  res.end(buffer);
 }

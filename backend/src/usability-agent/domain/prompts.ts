@@ -30,7 +30,7 @@ function domBlock(dom: DomSummary, snap: PageSnapshot): string {
 
 function axeBlock(a: AccessibilityResult): string {
   return JSON.stringify({
-    puntaje: a.score,
+    puntaje: a.axeScore,
     reglasAprobadas: a.passesCount,
     incumplimientos: a.violations.map((v) => ({
       regla: v.ruleId, impacto: v.impact, wcag: v.wcag, ayuda: v.help, elementos: v.nodesCount,
@@ -38,13 +38,57 @@ function axeBlock(a: AccessibilityResult): string {
   });
 }
 
+function keyboardBlock(a: AccessibilityResult): string {
+  const k = a.keyboard;
+  if (!k) return 'No se pudo ejecutar.';
+  return JSON.stringify({
+    paradasDeTab: k.tabStops,
+    elementosEnfocables: k.focusableCount,
+    sinFocoVisible: k.withoutVisibleFocus,
+    ejemplosSinFoco: k.examplesWithoutFocus,
+    trampaDeFoco: k.trapDetected ? k.trapElement : false,
+    primerElementoEsSaltarAlContenido: k.firstIsSkipLink,
+    recorridoCompleto: k.completedCycle,
+  });
+}
+
+function performanceBlock(snap: PageSnapshot): string {
+  const p = snap.performance;
+  return JSON.stringify({
+    LCP_ms: p.lcpMs, CLS: p.cls, FCP_ms: p.fcpMs, TTFB_ms: p.ttfbMs,
+    solicitudes: p.requests, transferidoKB: p.transferKb, valoracion: p.ratings,
+  });
+}
+
+/**
+ * Evaluación heurística. Las tres partes (Nielsen, ISO y matriz del curso) pueden pedirse juntas (Gemini)
+ * o por separado: un modelo local pequeño rinde mejor con tareas más cortas.
+ */
 export function heuristicPrompt(
   snap: PageSnapshot,
   a11y: AccessibilityResult,
   nielsen: Criterion[],
   iso: Criterion[],
+  includeMatrix = true,
 ): string {
-  return `Evalúa la página web mostrada en las capturas (escritorio y móvil).
+  const sections: string[] = [];
+  const example: string[] = [];
+  const letter = () => String.fromCharCode(65 + sections.length);
+  if (nielsen.length) {
+    sections.push(`${letter()}) Evalúa ${nielsen.length === 10 ? 'las 10 heurísticas' : 'estas heurísticas'} de Jakob Nielsen:\n${criteriaBlock(nielsen)}`);
+    example.push(`  "nielsen": [{"id": "${nielsen[0].id}", "evidence": "...", "location": "...", "result": "...", "severity": 0, "recommendation": "..."}]`);
+  }
+  if (iso.length) {
+    sections.push(`${letter()}) Evalúa estos principios de ISO 9241-210 que pueden observarse en la interfaz:\n${criteriaBlock(iso)}`);
+    example.push(`  "iso": [{"id": "${iso[0].id}", "evidence": "...", "location": "...", "result": "...", "severity": 0, "recommendation": "..."}]`);
+  }
+  if (includeMatrix) {
+    sections.push(`${letter()}) Puntúa de 1 (muy deficiente) a 5 (excelente) cada dimensión de la matriz de usability test:
+${COURSE_MATRIX_DIMENSIONS.map((d) => `- ${d.id} | ${d.name}: ${d.lookFor}`).join('\n')}
+Esta es una estimación experta desde la inspección, no una prueba con usuarios; justifica cada puntaje.`);
+    example.push('  "courseMatrix": [{"id": "M1", "justification": "...", "score": 3}]');
+  }
+  return `Evalúa la página web mostrada en las capturas (escritorio y móvil; cada una puede venir en varios trozos consecutivos, de arriba hacia abajo).
 
 RESUMEN DEL DOM (extraído automáticamente):
 ${domBlock(snap.dom, snap)}
@@ -52,21 +96,19 @@ ${domBlock(snap.dom, snap)}
 RESULTADOS AUTOMÁTICOS DE ACCESIBILIDAD (axe-core, WCAG 2.x):
 ${axeBlock(a11y)}
 
-A) Evalúa las 10 heurísticas de Jakob Nielsen:
-${criteriaBlock(nielsen)}
+PRUEBA AUTOMÁTICA DE NAVEGACIÓN CON TECLADO (Tab):
+${keyboardBlock(a11y)}
 
-B) Evalúa estos principios de ISO 9241-210 que pueden observarse en la interfaz:
-${criteriaBlock(iso)}
+RENDIMIENTO (Core Web Vitals de la carga real; úsalo para H1 y la eficiencia):
+${performanceBlock(snap)}
 
-C) Puntúa de 1 (muy deficiente) a 5 (excelente) cada dimensión de la matriz de usability test:
-${COURSE_MATRIX_DIMENSIONS.map((d) => `- ${d.id} | ${d.name}: ${d.lookFor}`).join('\n')}
-Esta es una estimación experta desde la inspección, no una prueba con usuarios; justifica cada puntaje.
+${sections.join('\n\n')}
+
+Para cada criterio: primero describe la evidencia concreta que ves (texto, botón, sección, posición), después decide el resultado.
 
 Devuelve este JSON:
 {
-  "nielsen": [{"id": "H1", "result": "...", "severity": 0, "evidence": "...", "location": "...", "recommendation": "..."}],
-  "iso": [{"id": "ISO-5.2", "result": "...", "severity": 0, "evidence": "...", "location": "...", "recommendation": "..."}],
-  "courseMatrix": [{"id": "M1", "score": 3, "justification": "..."}]
+${example.join(',\n')}
 }
 Incluye exactamente un elemento por cada id pedido.`;
 }
@@ -103,6 +145,8 @@ export function synthesisPrompt(input: {
   title: string;
   problems: { id: string; name: string; result: string; severity: number; evidence: string; recommendation: string }[];
   accessibility: { rule: string; impact: string | null; help: string; nodes: number }[];
+  keyboard: string[];
+  performance: Record<string, unknown>;
   scores: Record<string, number | null>;
 }): string {
   return `A partir de los hallazgos de una evaluación de usabilidad de ${input.url} ("${input.title}"), redacta:
@@ -116,13 +160,71 @@ export function synthesisPrompt(input: {
    - "severity": la severidad máxima de los hallazgos agrupados (0-4).
    - "sourceCriteria": ids de origen (por ejemplo "H5", "G1", "ISO-5.6" o "WCAG:color-contrast").
 Ordena el backlog de mayor a menor severidad.
+3) "recommendations": entre 3 y 8 recomendaciones para MEJORAR la página, dirigidas al equipo que la desarrolla. Cada una con:
+   - "title": la mejora en pocas palabras, en imperativo (p. ej. "Agregar un enlace para saltar al contenido").
+   - "problem": qué problema resuelve y dónde se ve (evidencia concreta).
+   - "actions": 1 a 4 pasos concretos y técnicos para implementarla (qué cambiar en el diseño, el contenido o el código).
+   - "impact": "Alto", "Medio" o "Bajo" (cuánto mejora la experiencia de los usuarios).
+   - "effort": "Bajo", "Medio" o "Alto" (cuánto trabajo cuesta).
+   - "area": una de Navegación, Contenido, Diseño visual, Accesibilidad, Formularios, Móvil, Rendimiento.
+   - "sourceCriteria": ids de origen.
+   Agrupa los hallazgos relacionados en una sola recomendación y empieza por las de mayor impacto y menor esfuerzo.
 
 Puntajes (0-100): ${JSON.stringify(input.scores)}
 Hallazgos heurísticos, Gestalt e ISO con problemas:
 ${JSON.stringify(input.problems)}
 Incumplimientos de accesibilidad:
 ${JSON.stringify(input.accessibility)}
+Problemas de navegación con teclado (en sourceCriteria usa "WCAG 2.1.2" o "WCAG 2.4.7"):
+${JSON.stringify(input.keyboard)}
+Rendimiento (Core Web Vitals):
+${JSON.stringify(input.performance)}
 
 Devuelve este JSON:
-{"executiveSummary": "...", "backlog": [{"finding": "...", "story": "...", "acceptanceCriteria": ["..."], "priority": "Alta", "severity": 3, "sourceCriteria": ["H5"]}]}`;
+{"executiveSummary": "...", "recommendations": [{"title": "...", "problem": "...", "actions": ["..."], "impact": "Alto", "effort": "Bajo", "area": "Accesibilidad", "sourceCriteria": ["H5"]}], "backlog": [{"finding": "...", "story": "...", "acceptanceCriteria": ["..."], "priority": "Alta", "severity": 3, "sourceCriteria": ["H5"]}]}`;
+}
+
+export function journeySynthesisPrompt(input: {
+  startUrl: string;
+  pages: {
+    code: string;
+    label: string;
+    url: string;
+    scores: Record<string, number | string | null>;
+    problems: { id: string; name: string; result: string; severity: number; evidence: string }[];
+    accessibility: { rule: string; impact: string | null; help: string }[];
+    keyboard: string[];
+  }[];
+  journeyScores: Record<string, number | string | null>;
+}): string {
+  return `Se evaluó un RECORRIDO de usuario de ${input.pages.length} páginas que empieza en ${input.startUrl}.
+Cada página se evaluó por separado; ahora redacta la visión del recorrido completo:
+
+1) "executiveSummary": 5 a 7 oraciones para el docente: cómo es la experiencia a lo largo del recorrido, en qué paso
+   se complica más (compara los puntajes entre páginas), problemas que se repiten en varias páginas y prioridad de mejora.
+2) "backlog": entre 4 y 10 historias de usuario para el Product Backlog (SCRUM). Prioriza los problemas que se repiten
+   en varias páginas y los del paso más débil. Cada una con:
+   - "finding": el problema, indicando la(s) página(s) entre corchetes, p. ej. "[P2 · Resultados] ...".
+   - "story": formato "Como <tipo de usuario>, quiero <acción> para <beneficio>".
+   - "acceptanceCriteria": 2 a 4 criterios verificables.
+   - "priority": "Alta" (severidad 3-4), "Media" (2) o "Baja" (0-1).
+   - "severity": la severidad máxima de los hallazgos agrupados (0-4).
+   - "sourceCriteria": ids con el código de la página, p. ej. "P2·H5", "P1·G1", "P3·WCAG:color-contrast".
+Ordena el backlog de mayor a menor severidad.
+3) "recommendations": entre 3 y 8 recomendaciones para MEJORAR el recorrido completo (prioriza lo que se repite en varias páginas y el paso más débil; en "sourceCriteria" usa el código de página, p. ej. "P2·H5"), dirigidas al equipo que la desarrolla. Cada una con:
+   - "title": la mejora en pocas palabras, en imperativo (p. ej. "Agregar un enlace para saltar al contenido").
+   - "problem": qué problema resuelve y dónde se ve (evidencia concreta).
+   - "actions": 1 a 4 pasos concretos y técnicos para implementarla (qué cambiar en el diseño, el contenido o el código).
+   - "impact": "Alto", "Medio" o "Bajo" (cuánto mejora la experiencia de los usuarios).
+   - "effort": "Bajo", "Medio" o "Alto" (cuánto trabajo cuesta).
+   - "area": una de Navegación, Contenido, Diseño visual, Accesibilidad, Formularios, Móvil, Rendimiento.
+   - "sourceCriteria": ids de origen.
+   Agrupa los hallazgos relacionados en una sola recomendación y empieza por las de mayor impacto y menor esfuerzo.
+
+Puntaje del recorrido (promedio de las páginas): ${JSON.stringify(input.journeyScores)}
+Páginas, en el orden del recorrido:
+${JSON.stringify(input.pages)}
+
+Devuelve este JSON:
+{"executiveSummary": "...", "recommendations": [{"title": "...", "problem": "...", "actions": ["..."], "impact": "Alto", "effort": "Bajo", "area": "Navegación", "sourceCriteria": ["P2·H5"]}], "backlog": [{"finding": "...", "story": "...", "acceptanceCriteria": ["..."], "priority": "Alta", "severity": 3, "sourceCriteria": ["P2·H5"]}]}`;
 }

@@ -1,131 +1,501 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
+import { BehaviorSubject, Observable, of } from 'rxjs';
 import {
-  ComplianceResult, COURSE_MATRIX_DIMENSIONS, Criterion, GESTALT_LAWS, ISO_9241_210_PRINCIPLES,
-  NIELSEN_HEURISTICS, RESULT_POINTS,
+  Criterion, GESTALT_LAWS, ISO_9241_210_PRINCIPLES, NIELSEN_HEURISTICS,
 } from '../domain/criteria';
-import { gestaltPrompt, heuristicPrompt, synthesisPrompt, SYSTEM_PROMPT } from '../domain/prompts';
+import { gestaltPrompt, heuristicPrompt, journeySynthesisPrompt, synthesisPrompt, SYSTEM_PROMPT } from '../domain/prompts';
 import {
-  AccessibilityResult, CriterionEvaluation, EvaluationReport, MatrixScore, PageSnapshot, SuggestedUserStory,
+  AccessibilityResult, CriterionEvaluation, EvaluationReport, FlowStep, JobState, JourneyReport, MatrixScore, PageSnapshot,
+  StoredReport,
 } from '../domain/report.types';
-import { GeminiImage, GeminiService } from './gemini.service';
-import { PageCrawlerService } from './page-crawler.service';
+import { gestaltSchema, heuristicSchema, SYNTHESIS_SCHEMA } from '../domain/schemas';
+import {
+  aggregateJourneyScores, asArray, computeScores, fallbackBacklog, journeyFallbackBacklog, mergeCriteriaRuns, mergeMatrixRuns,
+  normalizeBacklog, normalizeCriteria, normalizeMatrix, normalizeRecommendations, summarizePage, weakestPageIndex,
+  fallbackRecommendations, journeyFallbackRecommendations,
+} from '../domain/scoring';
+import { EvaluationStoreService, StoredEvaluation } from './evaluation-store.service';
+import { AiResult, AiService } from './ai.service';
+import { GeminiImage, GeminiQuotaError } from './gemini.service';
+import { Checkpoint, PageCrawlerService, ProgressFn } from './page-crawler.service';
 
-interface StoredEvaluation {
-  report: EvaluationReport;
-  desktopScreenshot: Buffer;
-  mobileScreenshot: Buffer;
+/** Evaluaciones que corren a la vez (cada una abre 2 navegadores y hace varias consultas a la IA). */
+const MAX_CONCURRENT = Math.max(1, Number(process.env.USABILITY_MAX_CONCURRENT ?? 2));
+/** Evaluaciones que pueden esperar en cola; más allá se responde 503. */
+const MAX_QUEUE = Math.max(0, Number(process.env.USABILITY_MAX_QUEUE ?? 10));
+/** 1 = una corrida de IA; 2 = dos corridas y se marcan los criterios en los que la IA no coincide consigo misma. */
+const CONSISTENCY_RUNS = Math.min(3, Math.max(1, Number(process.env.USABILITY_CONSISTENCY_RUNS ?? 1)));
+/** Corridas cuando responde el modelo local (lento): 1 por defecto. */
+const LOCAL_CONSISTENCY_RUNS = Math.min(3, Math.max(1, Number(process.env.LOCAL_LLM_CONSISTENCY_RUNS ?? 1)));
+/** Tiempo que un trabajo terminado sigue en memoria para que el frontend lea su estado. */
+const JOB_TTL_MS = 15 * 60 * 1000;
+/** Máximo de páginas (pasos `evaluate`) en un recorrido. */
+export const MAX_JOURNEY_PAGES = 5;
+
+interface Job {
+  state: BehaviorSubject<JobState>;
+  url: string;
+  steps: FlowStep[];
 }
 
-const MAX_STORED = 50;
-const WEIGHTS = { nielsen: 0.35, gestalt: 0.2, iso: 0.1, accessibility: 0.25, courseMatrix: 0.1 };
-const VALID_RESULTS: ComplianceResult[] = ['Cumple', 'Cumple parcialmente', 'No cumple', 'No verificable'];
+/** Tramo de la barra de progreso: convierte una fracción 0-1 en porcentaje. */
+type Span = [number, number];
+const within = ([a, b]: Span, frac: number) => Math.round(a + (b - a) * frac);
 
 /**
  * Orquestador del agente:
- * 1. Captura la página (Playwright + axe-core).
- * 2. En paralelo: IA evalúa Nielsen + ISO + matriz del curso, e IA evalúa Gestalt con las capturas.
- * 3. Calcula los puntajes en código (no los decide la IA).
- * 4. IA sintetiza el resumen ejecutivo y las historias de usuario del backlog.
+ * 1. Recibe la URL y crea un trabajo en segundo plano (cola con límite de concurrencia).
+ * 2. Captura la página, o cada página marcada con `evaluate` en el flujo (recorrido).
+ * 3. Por cada página: la IA evalúa Nielsen + ISO + matriz y Gestalt (N corridas si USABILITY_CONSISTENCY_RUNS > 1),
+ *    el backend calcula los puntajes (no los decide la IA) y la IA redacta el resumen y el backlog.
+ * 4. En un recorrido, además: puntaje promedio, página más débil y una síntesis del recorrido completo.
+ * 5. Guarda todo en SQLite. El progreso se emite por SSE.
  */
 @Injectable()
 export class UsabilityAgentService {
   private readonly logger = new Logger(UsabilityAgentService.name);
-  private readonly store = new Map<string, StoredEvaluation>();
+  private readonly jobs = new Map<string, Job>();
+  private running = 0;
+  private readonly waiting: { id: string; start: () => void }[] = [];
 
   constructor(
     private readonly crawler: PageCrawlerService,
-    private readonly gemini: GeminiService,
+    private readonly ai: AiService,
+    private readonly store: EvaluationStoreService,
   ) {}
 
-  async evaluate(url: string): Promise<EvaluationReport> {
-    const { snapshot, accessibility } = await this.crawler.capture(url);
+  // ------------------------------------------------------------------ trabajos
+
+  /** Crea la evaluación y responde al instante; el trabajo sigue en segundo plano. */
+  start(url: string, steps: FlowStep[] = []): JobState {
+    if (this.running >= MAX_CONCURRENT && this.waiting.length >= MAX_QUEUE) {
+      throw new ServiceUnavailableException('Hay demasiadas evaluaciones en curso. Intente de nuevo en unos minutos.');
+    }
+    const checkpoints = steps.filter((s) => s.action === 'evaluate').length;
+    const id = randomUUID();
+    const state = new BehaviorSubject<JobState>({
+      id, url, kind: checkpoints > 0 ? 'journey' : 'page', pagesTotal: Math.max(1, checkpoints),
+      status: 'queued', progress: 0, step: 'En cola…', queuePosition: null, error: null, createdAt: new Date().toISOString(),
+    });
+    const job: Job = { state, url, steps };
+    this.jobs.set(id, job);
+
+    const run = () => void this.runJob(id, job);
+    if (this.running < MAX_CONCURRENT) {
+      this.running++;
+      run();
+    } else {
+      this.waiting.push({ id, start: run });
+      this.updateQueuePositions();
+    }
+    return state.value;
+  }
+
+  private updateQueuePositions() {
+    this.waiting.forEach((w, i) => {
+      const job = this.jobs.get(w.id);
+      job && this.emit(job, { queuePosition: i + 1, step: `En cola (posición ${i + 1})…` });
+    });
+  }
+
+  private emit(job: Job, patch: Partial<JobState>) {
+    job.state.next({ ...job.state.value, ...patch });
+  }
+
+  private async runJob(id: string, job: Job) {
+    const progress: ProgressFn = (p, step) => this.emit(job, { status: 'running', progress: p, step, queuePosition: null });
+    try {
+      progress(3, 'Iniciando…');
+      if (job.state.value.kind === 'journey') await this.evaluateJourney(id, job.url, job.steps, progress);
+      else await this.evaluatePage(id, job.url, job.steps, progress);
+      this.emit(job, { status: 'done', progress: 100, step: 'Evaluación terminada.' });
+    } catch (e: any) {
+      const message = e?.response?.message ?? e?.message ?? 'No se pudo completar la evaluación.';
+      this.logger.error(`Evaluación ${id} falló: ${message}`);
+      this.emit(job, { status: 'error', step: 'Error', error: Array.isArray(message) ? message.join(' ') : String(message) });
+    } finally {
+      job.state.complete();
+      setTimeout(() => this.jobs.delete(id), JOB_TTL_MS).unref();
+      const next = this.waiting.shift();
+      if (next) {
+        next.start(); // el cupo pasa directamente al siguiente
+        this.updateQueuePositions();
+      } else {
+        this.running--;
+      }
+    }
+  }
+
+  status(id: string): JobState {
+    const job = this.jobs.get(id);
+    if (job) return job.state.value;
+    const report = this.store.getReport(id);
+    if (report) return doneState(report);
+    throw new NotFoundException('Evaluación no encontrada.');
+  }
+
+  /** Flujo de estados para SSE: emite el estado actual y cada cambio hasta terminar. */
+  watch(id: string): Observable<JobState> {
+    const job = this.jobs.get(id);
+    if (job) return job.state.asObservable();
+    return of(this.status(id));
+  }
+
+  // ------------------------------------------------------------- consultas
+
+  /** Informe JSON de una página o de un recorrido. */
+  getReport(id: string): StoredReport {
+    const report = this.store.getReport(id);
+    if (report) return report;
+    if (this.jobs.has(id)) throw new NotFoundException('La evaluación aún está en curso.');
+    throw new NotFoundException('Evaluación no encontrada.');
+  }
+
+  /** Página con capturas, o recorrido con cada una de sus páginas (para Excel y PDF). */
+  async getForExport(id: string): Promise<{ journey: JourneyReport; pages: StoredEvaluation[] } | { page: StoredEvaluation }> {
+    const report = this.getReport(id);
+    if (report.kind === 'journey') return { journey: report, pages: await this.store.journeyPages(id) };
+    const page = await this.store.get(id);
+    if (!page) throw new NotFoundException('Evaluación no encontrada.');
+    return { page };
+  }
+
+  list() {
+    return this.store.list();
+  }
+
+  async delete(id: string) {
+    if (!(await this.store.delete(id))) throw new NotFoundException('Evaluación no encontrada.');
+  }
+
+  screenshot(id: string, device: 'desktop' | 'mobile', section?: number) {
+    return this.store.screenshot(id, device, section);
+  }
+
+  private saveCheckpoint(report: EvaluationReport, cp: Checkpoint) {
+    const { desktopScreenshot, mobileScreenshot, desktopSections, mobileSections } = cp.snapshot;
+    return this.store.save({ report, desktopScreenshot, mobileScreenshot, desktopSections, mobileSections });
+  }
+
+  // ------------------------------------------------------------- evaluación
+
+  /** Una sola página: la URL, o la página a la que se llega tras el flujo. */
+  private async evaluatePage(id: string, url: string, steps: FlowStep[], progress: ProgressFn) {
+    const [cp] = await this.crawler.captureCheckpoints(url, steps, progress, [8, 48]);
+    const report = await this.analyze(id, cp, steps, (frac, text) => progress(within([50, 96], frac), text));
+    await this.saveCheckpoint(report, cp);
+    return report;
+  }
+
+  /**
+   * Recorrido: el flujo se ejecuta una vez en el mismo navegador (se conserva la sesión) y se captura cada
+   * página marcada con `evaluate`. Luego cada página se analiza por separado y al final se sintetiza el recorrido.
+   */
+  private async evaluateJourney(id: string, url: string, steps: FlowStep[], progress: ProgressFn) {
+    const checkpoints = await this.crawler.captureCheckpoints(url, steps, progress, [5, 35]);
+    const n = checkpoints.length;
+    const createdAt = new Date().toISOString();
+    const pages: EvaluationReport[] = [];
+
+    for (const [i, cp] of checkpoints.entries()) {
+      const span: Span = [within([36, 90], i / n), within([36, 90], (i + 1) / n)];
+      const report = await this.analyze(randomUUID(), cp, steps, (frac, text) => progress(within(span, frac), `Página ${i + 1} de ${n} (${cp.label}): ${lower(text)}`), {
+        id, index: i, label: cp.label,
+      });
+      await this.saveCheckpoint(report, cp);
+      pages.push(report);
+    }
+
+    progress(92, 'Redactando la síntesis del recorrido completo…');
+    const summaries = pages.map((p, i) => summarizePage(p, i, checkpoints[i].label));
+    const scores = aggregateJourneyScores(pages.map((p) => p.scores));
+    const weakestPage = weakestPageIndex(summaries);
+    const aiUsed = pages.some((p) => p.aiUsed);
+    const warnings: string[] = [];
+    const everywhere = pages[0].warnings.filter((w) => pages.every((p) => p.warnings.includes(w)));
+    warnings.push(...everywhere);
+    pages.forEach((p, i) =>
+      p.warnings.filter((w) => !everywhere.includes(w)).forEach((w) => warnings.push(`[P${i + 1} · ${checkpoints[i].label}] ${w}`)),
+    );
+
+    const agreements = pages.map((p) => p.consistency.agreementPct).filter((v): v is number => v !== null);
+    const consistency = {
+      runs: Math.max(...pages.map((p) => p.consistency.runs)),
+      agreementPct: agreements.length ? Math.round(agreements.reduce((a, b) => a + b, 0) / agreements.length) : null,
+    };
+
+    const weakest = summaries[weakestPage];
+    let executiveSummary =
+      `Se evaluó un recorrido de ${n} páginas que empieza en ${url}. Puntaje promedio ${scores.overall}/100 (${scores.level}). ` +
+      `La página más débil es "${weakest.label}" (${weakest.scores.overall}/100) y la más fuerte obtuvo ${Math.max(...summaries.map((s) => s.scores.overall))}/100.`;
+    let backlog = journeyFallbackBacklog(pages.map((p, i) => ({ index: i, label: checkpoints[i].label, backlog: p.backlog })));
+    let recommendations = journeyFallbackRecommendations(pages.map((p, i) => ({ index: i, label: checkpoints[i].label, recommendations: p.recommendations ?? [] })));
+
+    const models = new Set(pages.map((p) => p.model).filter((m) => m !== 'sin IA').flatMap((m) => m.split(' + ')));
+    if (aiUsed && (await this.ai.isAvailable())) {
+      try {
+        const result = await this.ai.generateJson<any>(
+          SYSTEM_PROMPT,
+          journeySynthesisPrompt({
+            startUrl: url,
+            journeyScores: { ...scores },
+            pages: pages.map((p, i) => ({
+              code: `P${i + 1}`,
+              label: checkpoints[i].label,
+              url: p.finalUrl,
+              scores: { ...p.scores },
+              problems: [...p.nielsen, ...p.gestalt, ...p.iso]
+                .filter((c) => c.result === 'No cumple' || c.result === 'Cumple parcialmente')
+                .map(({ id: cid, name, result, severity, evidence }) => ({ id: cid, name, result, severity, evidence: evidence.slice(0, 220) })),
+              accessibility: p.accessibility.violations.map((v) => ({ rule: v.ruleId, impact: v.impact, help: v.help })),
+              keyboard: keyboardIssues(p.accessibility),
+            })),
+          }),
+          [],
+          SYNTHESIS_SCHEMA,
+        );
+        models.add(result.model);
+        const synth = result.data;
+        if (typeof synth?.executiveSummary === 'string' && synth.executiveSummary.trim()) executiveSummary = synth.executiveSummary.trim();
+        const aiBacklog = normalizeBacklog(synth?.backlog);
+        if (aiBacklog.length) backlog = aiBacklog;
+        const aiRecommendations = normalizeRecommendations(synth?.recommendations);
+        if (aiRecommendations.length) recommendations = aiRecommendations;
+      } catch (e: any) {
+        warnings.push(`La síntesis del recorrido con IA falló; se unieron los backlogs de cada página. (${e.message})`);
+      }
+    }
+
+    progress(97, 'Guardando el recorrido…');
+    const journey: JourneyReport = {
+      kind: 'journey',
+      id,
+      createdAt,
+      url,
+      model: models.size ? [...models].join(' + ') : 'sin IA',
+      aiUsed,
+      warnings,
+      flow: maskFlow(steps),
+      pages: summaries,
+      scores,
+      weakestPage,
+      consistency,
+      executiveSummary,
+      backlog,
+      recommendations,
+    };
+    this.store.saveJourney(journey);
+    return journey;
+  }
+
+  /** Análisis de una página capturada: IA, puntajes, resumen y backlog. */
+  private async analyze(
+    id: string,
+    cp: Checkpoint,
+    steps: FlowStep[],
+    progress: (frac: number, text: string) => void,
+    journey?: EvaluationReport['journey'],
+  ): Promise<EvaluationReport> {
+    const { snapshot, accessibility } = cp;
     const warnings: string[] = [];
     if (snapshot.httpStatus && snapshot.httpStatus >= 400) {
       warnings.push(`La página respondió con estado HTTP ${snapshot.httpStatus}; la evaluación puede no representar el sitio real.`);
     }
-
-    const images: GeminiImage[] = [
-      { mimeType: 'image/jpeg', data: snapshot.desktopScreenshot, caption: 'Captura de escritorio (1366 px de ancho, página completa):' },
-      { mimeType: 'image/jpeg', data: snapshot.mobileScreenshot, caption: 'Captura móvil (390 px de ancho, primera pantalla):' },
-    ];
-    const isoVerifiable = ISO_9241_210_PRINCIPLES.filter((c) => c.verifiableFromUI);
-
-    let nielsenRaw: any[] = [];
-    let isoRaw: any[] = [];
-    let gestaltRaw: any[] = [];
-    let matrixRaw: any[] = [];
-    let aiUsed = false;
-
-    if (!this.gemini.isConfigured) {
-      warnings.push('GEMINI_API_KEY no está configurada: solo se ejecutó el análisis automático de accesibilidad (axe-core). Las heurísticas, Gestalt e ISO quedan "No verificable".');
-    } else {
-      const [heur, gest] = await Promise.allSettled([
-        this.gemini.generateJson<any>(SYSTEM_PROMPT, heuristicPrompt(snapshot, accessibility, NIELSEN_HEURISTICS, isoVerifiable), images),
-        this.gemini.generateJson<any>(SYSTEM_PROMPT, gestaltPrompt(snapshot, GESTALT_LAWS), images),
-      ]);
-      if (heur.status === 'fulfilled') {
-        aiUsed = true;
-        nielsenRaw = asArray(heur.value?.nielsen);
-        isoRaw = asArray(heur.value?.iso);
-        matrixRaw = asArray(heur.value?.courseMatrix);
-      } else {
-        this.logger.error(`Evaluación heurística falló: ${heur.reason?.message}`);
-        warnings.push(`La IA no pudo evaluar Nielsen/ISO: ${heur.reason?.message}`);
-      }
-      if (gest.status === 'fulfilled') {
-        aiUsed = true;
-        gestaltRaw = asArray(gest.value?.gestalt);
-      } else {
-        this.logger.error(`Evaluación Gestalt falló: ${gest.reason?.message}`);
-        warnings.push(`La IA no pudo evaluar Gestalt: ${gest.reason?.message}`);
-      }
+    if (snapshot.blockedRequests.length) {
+      warnings.push(`Se bloquearon ${snapshot.blockedRequests.length} solicitud(es) de la página a redes privadas o locales (protección de seguridad).`);
+    }
+    if (!accessibility.keyboard) {
+      warnings.push('No se pudo ejecutar la prueba de teclado; el puntaje de accesibilidad solo refleja axe-core.');
     }
 
-    const nielsen = normalizeCriteria(NIELSEN_HEURISTICS, nielsenRaw);
-    const gestalt = normalizeCriteria(GESTALT_LAWS, gestaltRaw);
-    const iso = normalizeCriteria(ISO_9241_210_PRINCIPLES, isoRaw);
-    const courseMatrix = normalizeMatrix(matrixRaw);
-    const scores = computeScores(nielsen, gestalt, iso, accessibility, courseMatrix);
+    const images = buildImages(snapshot);
+    const isoVerifiable = ISO_9241_210_PRINCIPLES.filter((c) => c.verifiableFromUI);
 
+    const nielsenRuns: CriterionEvaluation[][] = [];
+    const isoRuns: CriterionEvaluation[][] = [];
+    const gestaltRuns: CriterionEvaluation[][] = [];
+    const matrixRuns: MatrixScore[][] = [];
+    let aiUsed = false;
+    const models = new Set<string>();
+    const fallbackReasons = new Set<string>();
+    const track = <T>(r: AiResult<T>) => {
+      models.add(r.model);
+      if (r.fallbackReason) fallbackReasons.add(r.fallbackReason);
+      return r.data;
+    };
+
+    const provider = await this.ai.nextProvider();
+    if (!provider) {
+      warnings.push(this.ai.unavailableReason());
+    } else {
+      const local = provider === 'local';
+      // El modelo local responde siempre igual (temperatura 0): una segunda corrida no aporta nada
+      const runCount = local ? LOCAL_CONSISTENCY_RUNS : CONSISTENCY_RUNS;
+      // Un modelo pequeño rinde mejor con tareas cortas: Nielsen, ISO + matriz y Gestalt en consultas separadas
+      const split = local && process.env.LOCAL_LLM_SPLIT !== 'false';
+      progress(0.05, local
+        ? `El modelo local (${this.ai.localModelName}) evalúa Nielsen, ISO y Gestalt; puede tardar unos minutos…`
+        : runCount > 1
+          ? `La IA evalúa Nielsen, ISO y Gestalt (${runCount} corridas para comprobar consistencia)…`
+          : 'La IA evalúa Nielsen, ISO 9241-210 y Gestalt…');
+      const parts: { kind: string; prompt: string; schema: object }[] = split
+        ? [
+            { kind: 'Nielsen', prompt: heuristicPrompt(snapshot, accessibility, NIELSEN_HEURISTICS, [], false), schema: heuristicSchema(NIELSEN_HEURISTICS, [], false) },
+            { kind: 'ISO 9241-210 y matriz', prompt: heuristicPrompt(snapshot, accessibility, [], isoVerifiable, true), schema: heuristicSchema([], isoVerifiable, true) },
+            { kind: 'Gestalt', prompt: gestaltPrompt(snapshot, GESTALT_LAWS), schema: gestaltSchema(GESTALT_LAWS) },
+          ]
+        : [
+            { kind: 'Nielsen/ISO', prompt: heuristicPrompt(snapshot, accessibility, NIELSEN_HEURISTICS, isoVerifiable), schema: heuristicSchema(NIELSEN_HEURISTICS, isoVerifiable) },
+            { kind: 'Gestalt', prompt: gestaltPrompt(snapshot, GESTALT_LAWS), schema: gestaltSchema(GESTALT_LAWS) },
+          ];
+      const runsResults = await Promise.all(
+        Array.from({ length: runCount }, () =>
+          Promise.allSettled(parts.map((p) => this.ai.generateJson<any>(SYSTEM_PROMPT, p.prompt, images, p.schema))),
+        ),
+      );
+      // Si todo lo respondió el modelo local (p. ej. Gemini falló a mitad), las corridas son idénticas: se deja una
+      const allLocal = runsResults.flat().every((r) => r.status === 'rejected' || r.value.provider === 'local');
+      const effective = allLocal ? runsResults.slice(0, 1) : runsResults;
+
+      effective.forEach((results, run) => {
+        const combined: any = {};
+        results.forEach((r, k) => {
+          const kind = parts[k].kind;
+          if (r.status === 'rejected') {
+            this.logger.error(`Evaluación ${kind} falló: ${r.reason?.message}`);
+            const msg = r.reason instanceof GeminiQuotaError
+              ? r.reason.message
+              : `La IA no pudo evaluar ${kind}${effective.length > 1 ? ` (corrida ${run + 1})` : ''}: ${r.reason?.message}`;
+            if (!warnings.includes(msg)) warnings.push(msg); // el mismo error se informa una sola vez
+            return;
+          }
+          aiUsed = true;
+          Object.assign(combined, track(r.value));
+        });
+        if (combined.nielsen) nielsenRuns.push(normalizeCriteria(NIELSEN_HEURISTICS, asArray(combined.nielsen)));
+        if (combined.iso) isoRuns.push(normalizeCriteria(ISO_9241_210_PRINCIPLES, asArray(combined.iso)));
+        if (combined.courseMatrix) matrixRuns.push(normalizeMatrix(asArray(combined.courseMatrix)));
+        if (combined.gestalt) gestaltRuns.push(normalizeCriteria(GESTALT_LAWS, asArray(combined.gestalt)));
+      });
+    }
+
+    const merge = (catalog: typeof NIELSEN_HEURISTICS, runs: CriterionEvaluation[][]) =>
+      runs.length ? mergeCriteriaRuns(runs) : { merged: normalizeCriteria(catalog, []), agreed: 0, compared: 0 };
+    const n = merge(NIELSEN_HEURISTICS, nielsenRuns);
+    const g = merge(GESTALT_LAWS, gestaltRuns);
+    const i = merge(ISO_9241_210_PRINCIPLES, isoRuns);
+    const nielsen = n.merged;
+    const gestalt = g.merged;
+    const iso = i.merged;
+    const courseMatrix = matrixRuns.length ? mergeMatrixRuns(matrixRuns) : normalizeMatrix([]);
+
+    // Criterios que la IA omitió (le pasa más al modelo local): se piden de nuevo, solo esos, en una consulta corta
+    if (aiUsed) {
+      const missing = (list: CriterionEvaluation[]) => list.filter((c) => c.source === 'Sin evaluar').map((c) => c.id);
+      const pick = (catalog: Criterion[], ids: string[]) => catalog.filter((c) => ids.includes(c.id));
+      const apply = (list: CriterionEvaluation[], catalog: Criterion[], raw: unknown) => {
+        for (const c of normalizeCriteria(catalog, asArray(raw))) {
+          const idx = list.findIndex((x) => x.id === c.id);
+          if (c.source === 'IA' && idx >= 0 && list[idx].source === 'Sin evaluar') list[idx] = c;
+        }
+      };
+      const mN = pick(NIELSEN_HEURISTICS, missing(nielsen));
+      const mI = pick(isoVerifiable, missing(iso));
+      const mG = pick(GESTALT_LAWS, missing(gestalt));
+      const fixes: Promise<void>[] = [];
+      if (mN.length || mI.length) {
+        fixes.push(
+          this.ai.generateJson<any>(SYSTEM_PROMPT, heuristicPrompt(snapshot, accessibility, mN, mI, false), images, heuristicSchema(mN, mI, false))
+            .then((r) => {
+              const v = track(r);
+              apply(nielsen, NIELSEN_HEURISTICS, v?.nielsen);
+              apply(iso, ISO_9241_210_PRINCIPLES, v?.iso);
+            })
+            .catch((e) => this.logger.warn(`No se pudieron completar los criterios faltantes: ${e?.message}`)),
+        );
+      }
+      if (mG.length) {
+        fixes.push(
+          this.ai.generateJson<any>(SYSTEM_PROMPT, gestaltPrompt(snapshot, mG), images, gestaltSchema(mG))
+            .then((r) => apply(gestalt, GESTALT_LAWS, track(r)?.gestalt))
+            .catch((e) => this.logger.warn(`No se pudieron completar las leyes de la Gestalt faltantes: ${e?.message}`)),
+        );
+      }
+      if (fixes.length) {
+        progress(0.6, `Completando ${mN.length + mI.length + mG.length} criterio(s) que la IA no evaluó…`);
+        await Promise.all(fixes);
+      }
+    }
+    const compared = n.compared + g.compared + i.compared;
+    const agreed = n.agreed + g.agreed + i.agreed;
+    const runs = Math.max(nielsenRuns.length, gestaltRuns.length);
+    const consistency = { runs, agreementPct: compared ? Math.round((agreed / compared) * 100) : null };
+    if (consistency.agreementPct !== null && consistency.agreementPct < 100) {
+      const doubtful = [...nielsen, ...gestalt, ...iso].filter((c) => c.consistent === false).map((c) => c.id);
+      warnings.push(`La IA coincidió consigo misma en el ${consistency.agreementPct} % de los criterios. Revisar manualmente: ${doubtful.join(', ')}.`);
+    }
+
+    const scores = computeScores(nielsen, gestalt, iso, accessibility, courseMatrix);
     let executiveSummary = defaultSummary(snapshot, scores, accessibility, aiUsed);
     let backlog = fallbackBacklog([...nielsen, ...gestalt, ...iso], accessibility);
+    let recommendations = fallbackRecommendations([...nielsen, ...gestalt, ...iso], accessibility, snapshot.performance);
 
     if (aiUsed) {
+      progress(0.7, 'Redactando resumen ejecutivo e historias de usuario…');
       try {
         const problems = [...nielsen, ...gestalt, ...iso]
           .filter((c) => c.result === 'No cumple' || c.result === 'Cumple parcialmente')
-          .map(({ id, name, result, severity, evidence, recommendation }) => ({ id, name, result, severity, evidence, recommendation }));
-        const synth = await this.gemini.generateJson<any>(
+          .map(({ id: cid, name, result, severity, evidence, recommendation }) => ({ id: cid, name, result, severity, evidence, recommendation }));
+        const synth = track(await this.ai.generateJson<any>(
           SYSTEM_PROMPT,
           synthesisPrompt({
             url: snapshot.finalUrl,
             title: snapshot.title,
             problems,
             accessibility: accessibility.violations.map((v) => ({ rule: v.ruleId, impact: v.impact, help: v.help, nodes: v.nodesCount })),
+            keyboard: keyboardIssues(accessibility),
+            performance: { ...snapshot.performance },
             scores: { ...scores, level: undefined } as any,
           }),
-        );
+          [],
+          SYNTHESIS_SCHEMA,
+        ));
         if (typeof synth?.executiveSummary === 'string' && synth.executiveSummary.trim()) {
           executiveSummary = synth.executiveSummary.trim();
         }
         const aiBacklog = normalizeBacklog(synth?.backlog);
         if (aiBacklog.length) backlog = aiBacklog;
+        const aiRecommendations = normalizeRecommendations(synth?.recommendations);
+        if (aiRecommendations.length) recommendations = aiRecommendations;
       } catch (e: any) {
         warnings.push(`La síntesis del backlog con IA falló; se generó un backlog automático. (${e.message})`);
       }
     }
 
-    const report: EvaluationReport = {
-      id: randomUUID(),
+    if (fallbackReasons.size) {
+      warnings.unshift(
+        `Evaluado con el modelo local porque ${[...fallbackReasons].join(' y ')}. Es menos preciso que Gemini: revise la evidencia.`,
+      );
+    }
+
+    progress(1, 'Guardando el informe…');
+    return {
+      kind: 'page',
+      id,
       createdAt: new Date().toISOString(),
+      ...(journey ? { journey } : {}),
       url: snapshot.requestedUrl,
       finalUrl: snapshot.finalUrl,
       pageTitle: snapshot.title,
       loadTimeMs: snapshot.loadTimeMs,
-      model: aiUsed ? this.gemini.model : 'sin IA',
+      screenshots: { desktop: snapshot.desktopSections.length, mobile: snapshot.mobileSections.length },
+      model: models.size ? [...models].join(' + ') : 'sin IA',
       aiUsed,
       warnings,
+      flow: maskFlow(steps),
+      performance: snapshot.performance,
+      consistency,
       executiveSummary,
       nielsen,
       gestalt,
@@ -133,150 +503,51 @@ export class UsabilityAgentService {
       accessibility,
       courseMatrix,
       backlog,
+      recommendations,
       scores,
     };
-
-    this.save({ report, desktopScreenshot: snapshot.desktopScreenshot, mobileScreenshot: snapshot.mobileScreenshot });
-    return report;
-  }
-
-  get(id: string): StoredEvaluation {
-    const found = this.store.get(id);
-    if (!found) throw new NotFoundException('Evaluación no encontrada (puede haber expirado; vuelva a ejecutarla).');
-    return found;
-  }
-
-  list(): Pick<EvaluationReport, 'id' | 'createdAt' | 'url' | 'pageTitle' | 'scores'>[] {
-    return [...this.store.values()].reverse().map(({ report: r }) => ({
-      id: r.id, createdAt: r.createdAt, url: r.url, pageTitle: r.pageTitle, scores: r.scores,
-    }));
-  }
-
-  private save(entry: StoredEvaluation) {
-    this.store.set(entry.report.id, entry);
-    while (this.store.size > MAX_STORED) this.store.delete(this.store.keys().next().value!);
   }
 }
 
 // ----------------------------------------------------------------------------
-// Normalización: la salida de la IA nunca se confía tal cual.
 
-function asArray(v: unknown): any[] {
-  return Array.isArray(v) ? v : [];
+function lower(text: string) {
+  return text.charAt(0).toLowerCase() + text.slice(1);
 }
 
-function str(v: unknown, max = 600): string {
-  return typeof v === 'string' ? v.trim().slice(0, max) : '';
+/** Los valores escritos en formularios no se guardan (pueden ser credenciales de prueba). */
+function maskFlow(steps: FlowStep[]): FlowStep[] {
+  return steps.map((s) => (s.action === 'fill' ? { ...s, value: '••••' } : s));
 }
 
-function clampSeverity(v: unknown): number {
-  const n = Math.round(Number(v));
-  return Number.isFinite(n) ? Math.min(4, Math.max(0, n)) : 0;
-}
-
-export function normalizeCriteria(catalog: Criterion[], raw: any[]): CriterionEvaluation[] {
-  const byId = new Map(raw.filter((r) => r && typeof r.id === 'string').map((r) => [r.id.trim().toUpperCase(), r]));
-  return catalog.map((c) => {
-    const base = { id: c.id, framework: c.framework, name: c.name };
-    if (!c.verifiableFromUI) {
-      return {
-        ...base, result: 'No verificable', severity: 0, source: 'Regla',
-        evidence: 'Principio de proceso: no se puede comprobar inspeccionando la página.',
-        location: '—', recommendation: 'Adjuntar la evidencia del proceso indicada.',
-        requiredEvidence: c.requiredEvidence,
-      };
-    }
-    const r = byId.get(c.id.toUpperCase());
-    if (!r) {
-      return {
-        ...base, result: 'No verificable', severity: 0, source: 'Sin evaluar',
-        evidence: 'No evaluado por la IA.', location: '—', recommendation: 'Revisar manualmente.',
-      };
-    }
-    const result: ComplianceResult = VALID_RESULTS.includes(r.result) ? r.result : 'No verificable';
-    let severity = clampSeverity(r.severity);
-    if (result === 'Cumple') severity = Math.min(severity, 1);
-    if (result === 'Cumple parcialmente') severity = Math.max(severity, 1);
-    if (result === 'No cumple') severity = Math.max(severity, 2);
-    if (result === 'No verificable') severity = 0;
-    return {
-      ...base, result, severity, source: 'IA',
-      evidence: str(r.evidence) || 'Sin evidencia reportada.',
-      location: str(r.location, 200) || '—',
-      recommendation: str(r.recommendation) || '—',
-    };
-  });
-}
-
-function normalizeMatrix(raw: any[]): MatrixScore[] {
-  const byId = new Map(raw.filter((r) => r?.id).map((r) => [String(r.id).toUpperCase(), r]));
-  return COURSE_MATRIX_DIMENSIONS.map((d) => {
-    const r = byId.get(d.id);
-    const n = Math.round(Number(r?.score));
-    return {
-      id: d.id,
-      name: d.name,
-      score: Number.isFinite(n) ? Math.min(5, Math.max(1, n)) : 0,
-      justification: str(r?.justification) || 'No evaluado.',
-    };
-  });
-}
-
-function normalizeBacklog(raw: unknown): SuggestedUserStory[] {
-  return asArray(raw)
-    .filter((b) => b && typeof b.story === 'string')
-    .slice(0, 12)
-    .map((b, i) => {
-      const severity = clampSeverity(b.severity);
-      const priority = ['Alta', 'Media', 'Baja'].includes(b.priority)
-        ? b.priority
-        : severity >= 3 ? 'Alta' : severity === 2 ? 'Media' : 'Baja';
-      return {
-        code: `HU-IA-${String(i + 1).padStart(2, '0')}`,
-        finding: str(b.finding, 300),
-        story: str(b.story, 400),
-        acceptanceCriteria: asArray(b.acceptanceCriteria).map((x) => str(x, 250)).filter(Boolean).slice(0, 5),
-        priority,
-        severity,
-        sourceCriteria: asArray(b.sourceCriteria).map((x) => str(x, 40)).filter(Boolean),
-      };
-    })
-    .sort((a, b) => b.severity - a.severity)
-    .map((b, i) => ({ ...b, code: `HU-IA-${String(i + 1).padStart(2, '0')}` }));
-}
-
-function sectionScore(items: CriterionEvaluation[]): number | null {
-  const pts = items.map((i) => RESULT_POINTS[i.result]).filter((p): p is number => p !== null);
-  return pts.length ? Math.round(pts.reduce((a, b) => a + b, 0) / pts.length) : null;
-}
-
-export function computeScores(
-  nielsen: CriterionEvaluation[], gestalt: CriterionEvaluation[], iso: CriterionEvaluation[],
-  a11y: AccessibilityResult, matrix: MatrixScore[],
-): EvaluationReport['scores'] {
-  const valid = matrix.filter((m) => m.score > 0);
-  const courseMatrix = valid.length
-    ? Math.round((valid.reduce((a, m) => a + (m.score - 1) / 4, 0) / valid.length) * 100)
-    : null;
-  const parts = {
-    nielsen: sectionScore(nielsen),
-    gestalt: sectionScore(gestalt),
-    iso: sectionScore(iso),
-    accessibility: a11y.score,
-    courseMatrix,
+function doneState(r: StoredReport): JobState {
+  return {
+    id: r.id, url: r.url, kind: r.kind === 'journey' ? 'journey' : 'page', pagesTotal: r.kind === 'journey' ? r.pages.length : 1,
+    status: 'done', progress: 100, step: 'Evaluación terminada.', queuePosition: null, error: null, createdAt: r.createdAt,
   };
-  let sum = 0;
-  let weight = 0;
-  for (const [k, w] of Object.entries(WEIGHTS)) {
-    const v = parts[k as keyof typeof parts];
-    if (v !== null) {
-      sum += v * w;
-      weight += w;
-    }
-  }
-  const overall = weight ? Math.round(sum / weight) : 0;
-  const level = overall >= 85 ? 'Excelente' : overall >= 70 ? 'Bueno' : overall >= 50 ? 'Regular' : 'Deficiente';
-  return { ...parts, overall, level };
+}
+
+function buildImages(snap: PageSnapshot): GeminiImage[] {
+  const d = snap.desktopTiles.length;
+  const m = snap.mobileTiles.length;
+  return [
+    ...snap.desktopTiles.map((data, i): GeminiImage => ({
+      mimeType: 'image/jpeg', data, caption: `Captura de ESCRITORIO (1366 px de ancho), parte ${i + 1} de ${d}:`,
+    })),
+    ...snap.mobileTiles.map((data, i): GeminiImage => ({
+      mimeType: 'image/jpeg', data, caption: `Captura MÓVIL (390 px de ancho), pantalla ${i + 1} de ${m}:`,
+    })),
+  ];
+}
+
+function keyboardIssues(a11y: AccessibilityResult): string[] {
+  const k = a11y.keyboard;
+  if (!k) return [];
+  const out: string[] = [];
+  if (k.trapDetected) out.push(`Trampa de foco en ${k.trapElement}.`);
+  if (k.withoutVisibleFocus) out.push(`${k.withoutVisibleFocus} de ${k.tabStops} elementos sin foco visible (ej.: ${k.examplesWithoutFocus.join('; ')}).`);
+  if (!k.firstIsSkipLink && k.focusableCount > 15) out.push('No hay enlace "saltar al contenido" al inicio.');
+  return out;
 }
 
 function defaultSummary(
@@ -284,36 +555,7 @@ function defaultSummary(
 ): string {
   const crit = a11y.violations.filter((v) => v.impact === 'critical' || v.impact === 'serious').length;
   return `Se evaluó ${snap.finalUrl} ("${snap.title}"). Puntaje global ${scores.overall}/100 (${scores.level}). ` +
-    `Accesibilidad automática: ${a11y.score}/100 con ${a11y.violations.length} reglas WCAG incumplidas (${crit} de impacto grave o crítico). ` +
+    `Accesibilidad automática: ${a11y.score}/100 con ${a11y.violations.length} reglas WCAG incumplidas (${crit} de impacto grave o crítico)` +
+    (a11y.keyboard ? ` y prueba de teclado ${a11y.keyboard.score}/100. ` : '. ') +
     (aiUsed ? '' : 'La evaluación heurística con IA no se ejecutó.');
-}
-
-const IMPACT_SEVERITY: Record<string, number> = { critical: 4, serious: 3, moderate: 2, minor: 1 };
-
-/** Backlog de respaldo generado sin IA a partir de los hallazgos disponibles. */
-function fallbackBacklog(criteria: CriterionEvaluation[], a11y: AccessibilityResult): SuggestedUserStory[] {
-  const fromCriteria = criteria
-    .filter((c) => c.source === 'IA' && (c.result === 'No cumple' || c.result === 'Cumple parcialmente'))
-    .map((c) => ({
-      finding: `${c.name}: ${c.evidence}`,
-      story: `Como usuario del sitio, quiero que se corrija "${c.name.toLowerCase()}" para usar la interfaz sin fricción.`,
-      acceptanceCriteria: [c.recommendation],
-      severity: c.severity,
-      sourceCriteria: [c.id],
-    }));
-  const fromAxe = a11y.violations.map((v) => ({
-    finding: `${v.help} (${v.nodesCount} elemento(s))`,
-    story: `Como usuario con discapacidad, quiero que la página cumpla "${v.help}" para acceder al contenido.`,
-    acceptanceCriteria: [`La regla axe "${v.ruleId}" no reporta incumplimientos.`, ...v.wcag.filter((w) => w.startsWith('WCAG')).map((w) => `Se cumple ${w}.`)],
-    severity: v.impact ? IMPACT_SEVERITY[v.impact] : 1,
-    sourceCriteria: [`WCAG:${v.ruleId}`],
-  }));
-  return [...fromCriteria, ...fromAxe]
-    .sort((a, b) => b.severity - a.severity)
-    .slice(0, 10)
-    .map((b, i) => ({
-      code: `HU-IA-${String(i + 1).padStart(2, '0')}`,
-      ...b,
-      priority: b.severity >= 3 ? 'Alta' : b.severity === 2 ? 'Media' : 'Baja',
-    }));
 }
