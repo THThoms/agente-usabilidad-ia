@@ -1,0 +1,18 @@
+{
+  "name": "agente-usabilidad-ia",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Agente IA de evaluación de usabilidad (NestJS + React)",
+  "scripts": {
+    "setup": "npm install && npm --prefix backend install && npm --prefix frontend install && npm --prefix backend exec playwright install chromium",
+    "dev": "concurrently -k -n api,web -c blue,green \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:api": "npm --prefix backend run start:dev",
+    "dev:web": "npm --prefix frontend run dev",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "test": "npm --prefix backend test",
+    "ia-local": "node scripts/ia-local.mjs"
+  },
+  "devDependencies": {
+    "concurrently": "^10.0.5"
+  }
+}
