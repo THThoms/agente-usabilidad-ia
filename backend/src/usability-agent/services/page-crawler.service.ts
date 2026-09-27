@@ -1,22 +1,60 @@
 import { BadRequestException, Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
-import { promises as dns } from 'dns';
-import * as net from 'net';
-import { Browser, chromium, Page } from 'playwright';
-import { AccessibilityResult, AxeViolationSummary, DomSummary, PageSnapshot } from '../domain/report.types';
+import { Browser, BrowserContext, chromium, Page } from 'playwright';
+import { accessibilityScore, buildPerformance, combinedAccessibilityScore, keyboardScore } from '../domain/scoring';
+import {
+  AccessibilityResult, AxeViolationSummary, DomSummary, FlowStep, KeyboardResult, PageSnapshot, PerformanceMetrics,
+} from '../domain/report.types';
+import { assertPublicUrl, GuardProxy, lookupHost, privateUrlsAllowed } from './url-guard';
 
 const DESKTOP_VIEWPORT = { width: 1366, height: 768 };
 const MOBILE_VIEWPORT = { width: 390, height: 844 };
 const MAX_SCREENSHOT_HEIGHT = 5000;
+const MAX_MOBILE_HEIGHT = 3000;
+/** Secciones para mostrar al usuario: una pantalla de escritorio (900 px) o de móvil (844 px) cada una, a 2x. */
+const DESKTOP_SECTION_HEIGHT = 900;
+const MAX_DESKTOP_SECTIONS = 6;
+const MAX_MOBILE_SECTIONS = 4;
+const SECTION_QUALITY = 82;
+/** Alto de cada trozo que se envía a la IA: una imagen de 1366×5000 se reduce tanto que el texto se vuelve ilegible. */
+const DESKTOP_TILE_HEIGHT = 1400;
+const MAX_DESKTOP_TILES = 4;
+const MAX_MOBILE_TILES = 3;
+const MAX_TAB_STOPS = 60;
 const NAV_TIMEOUT_MS = Number(process.env.USABILITY_NAV_TIMEOUT_MS ?? 45000);
+const STEP_TIMEOUT_MS = 10000;
+
+export type ProgressFn = (progress: number, step: string) => void;
+
+/** Una página evaluada del recorrido. */
+export interface Checkpoint {
+  label: string;
+  /** Índice del paso `evaluate` en el flujo. */
+  stepIndex: number;
+  snapshot: PageSnapshot;
+  accessibility: AccessibilityResult;
+}
+
+interface Session {
+  page: Page;
+  desktop: BrowserContext;
+  proxy: GuardProxy | null;
+  proxyOpt: { proxy?: { server: string; bypass: string } };
+  consoleErrors: string[];
+  requestedUrl: string;
+  lastResponse: Awaited<ReturnType<Page['goto']>>;
+  stepStart: number;
+}
 
 /**
- * Abre la página con un navegador real (Playwright), toma capturas de escritorio y móvil,
- * extrae un resumen del DOM y ejecuta axe-core (WCAG 2.x).
+ * Abre la página con un navegador real (Playwright), ejecuta los pasos del flujo (opcional),
+ * toma capturas de escritorio y móvil, extrae un resumen del DOM, mide Core Web Vitals,
+ * ejecuta axe-core (WCAG 2.x) y una prueba de navegación con teclado.
  */
 @Injectable()
 export class PageCrawlerService implements OnModuleDestroy {
   private readonly logger = new Logger(PageCrawlerService.name);
   private browser: Browser | null = null;
+  private launching: Promise<Browser> | null = null;
 
   async onModuleDestroy() {
     await this.browser?.close().catch(() => undefined);
@@ -24,127 +62,450 @@ export class PageCrawlerService implements OnModuleDestroy {
 
   private async getBrowser(): Promise<Browser> {
     if (this.browser?.isConnected()) return this.browser;
-    this.browser = await chromium.launch({
-      headless: true,
-      executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH || undefined,
-      args: ['--no-sandbox', '--disable-dev-shm-usage'],
-    });
+    // Evita lanzar dos navegadores si llegan dos evaluaciones a la vez
+    this.launching ??= chromium
+      .launch({
+        headless: true,
+        executablePath: process.env.PLAYWRIGHT_CHROMIUM_PATH || undefined,
+        args: ['--no-sandbox', '--disable-dev-shm-usage'],
+      })
+      .finally(() => (this.launching = null));
+    this.browser = await this.launching;
     return this.browser;
   }
 
-  /** Solo URLs http(s) públicas: evita que el agente se use para escanear la red interna. */
-  async assertPublicUrl(raw: string): Promise<URL> {
-    let url: URL;
-    try {
-      url = new URL(raw);
-    } catch {
-      throw new BadRequestException('La URL no es válida.');
-    }
-    if (!['http:', 'https:'].includes(url.protocol)) {
-      throw new BadRequestException('Solo se permiten URLs http o https.');
-    }
-    if (process.env.USABILITY_ALLOW_PRIVATE_URLS === 'true') return url;
+  /**
+   * Abre la URL, ejecuta el flujo y toma una captura completa en cada paso `evaluate`.
+   * Si el flujo no tiene pasos `evaluate`, se evalúa la página a la que se llega al final (una sola página).
+   * `range` es el tramo de la barra de progreso que le corresponde a la captura.
+   */
+  async captureCheckpoints(
+    rawUrl: string,
+    steps: FlowStep[] = [],
+    onProgress: ProgressFn = () => undefined,
+    range: [number, number] = [10, 50],
+  ): Promise<Checkpoint[]> {
+    const url = await assertPublicUrl(rawUrl);
+    const hasCheckpoints = steps.some((s) => s.action === 'evaluate');
+    const plan: FlowStep[] = hasCheckpoints ? steps : [...steps, { action: 'evaluate' }];
+    const total = plan.filter((s) => s.action === 'evaluate').length;
+    const at = (frac: number) => Math.round(range[0] + (range[1] - range[0]) * Math.min(1, frac));
 
-    const host = url.hostname.replace(/^\[|\]$/g, '');
-    const addresses = net.isIP(host)
-      ? [host]
-      : (await dns.lookup(host, { all: true }).catch(() => [])).map((a) => a.address);
-    if (addresses.length === 0) throw new BadRequestException(`No se pudo resolver el dominio ${host}.`);
-    if (addresses.some(isPrivateAddress)) {
-      throw new BadRequestException('La URL apunta a una red privada o local; solo se evalúan sitios públicos.');
-    }
-    return url;
-  }
-
-  async capture(rawUrl: string): Promise<{ snapshot: PageSnapshot; accessibility: AccessibilityResult }> {
-    const url = await this.assertPublicUrl(rawUrl);
     const browser = await this.getBrowser();
-
-    // ---------- Escritorio ----------
-    const desktop = await browser.newContext({ viewport: DESKTOP_VIEWPORT, locale: 'es-EC' });
-    const page = await desktop.newPage();
-    const consoleErrors: string[] = [];
-    page.on('console', (m) => m.type() === 'error' && consoleErrors.length < 15 && consoleErrors.push(m.text().slice(0, 200)));
+    const proxy = privateUrlsAllowed() ? null : new GuardProxy();
+    await proxy?.start();
+    const proxyOpt = proxy ? { proxy: proxy.playwrightProxy } : {};
+    const contexts: BrowserContext[] = [];
 
     try {
-      const started = Date.now();
-      const response = await page.goto(url.toString(), { waitUntil: 'load', timeout: NAV_TIMEOUT_MS }).catch((e) => {
-        throw new BadRequestException(`No se pudo abrir la página: ${e.message.split('\n')[0]}`);
+      onProgress(at(0), 'Abriendo la página en escritorio…');
+      // bypassCSP: sitios con Content-Security-Policy estricta bloquean el script de axe-core y los estilos de la prueba de teclado
+      // deviceScaleFactor 2: las secciones que ve el usuario salen al doble de resolución; el diseño de la página no cambia
+      // y las imágenes para la IA se toman a 1x (scale: 'css'), así que no gastan más tokens.
+      const desktop = await browser.newContext({ viewport: DESKTOP_VIEWPORT, deviceScaleFactor: 2, locale: 'es-EC', bypassCSP: true, ...proxyOpt });
+      contexts.push(desktop);
+      const page = await desktop.newPage();
+      const consoleErrors: string[] = [];
+      page.on('console', (m) => m.type() === 'error' && consoleErrors.length < 15 && consoleErrors.push(m.text().slice(0, 200)));
+      // Los errores de consola se cuentan por página del recorrido
+      page.on('framenavigated', (f) => f === page.mainFrame() && (consoleErrors.length = 0));
+
+      const session: Session = {
+        page, desktop, proxy, proxyOpt, consoleErrors, requestedUrl: url.toString(), lastResponse: null, stepStart: Date.now(),
+      };
+      session.lastResponse = await page.goto(url.toString(), { waitUntil: 'load', timeout: NAV_TIMEOUT_MS }).catch((e) => {
+        throw new BadRequestException(navigationError(e, proxy));
       });
-      const loadTimeMs = Date.now() - started;
       await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => undefined);
+      await assertFinalUrlIsPublic(page);
+      await assertNotBotChallenge(page);
       await dismissCookieBanners(page);
 
-      const dom = await extractDom(page);
-      const accessibility = await runAxe(page);
-      const desktopScreenshot = await fullPageScreenshot(page);
-
-      // ---------- Móvil ----------
-      const mobileCtx = await browser.newContext({
-        viewport: MOBILE_VIEWPORT, isMobile: true, hasTouch: true, deviceScaleFactor: 2, locale: 'es-EC',
-        userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
-      });
-      try {
-        const mobile = await mobileCtx.newPage();
-        await mobile.goto(page.url(), { waitUntil: 'load', timeout: NAV_TIMEOUT_MS });
-        await mobile.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => undefined);
-        await dismissCookieBanners(mobile);
-        const mobileMetrics = await mobile.evaluate(() => {
-          const targets = Array.from(document.querySelectorAll('a, button, input, select, textarea, [role="button"]'));
-          const small = targets.filter((el) => {
-            const r = (el as HTMLElement).getBoundingClientRect();
-            const style = getComputedStyle(el as HTMLElement);
-            if (r.width === 0 || r.height === 0 || style.visibility === 'hidden') return false;
-            return r.width < 24 || r.height < 24; // WCAG 2.2 SC 2.5.8 (mínimo 24x24 px)
-          }).length;
-          return {
-            horizontalScroll: document.documentElement.scrollWidth > window.innerWidth + 2,
-            smallTargets: small,
-          };
-        });
-        dom.horizontalScrollOnMobile = mobileMetrics.horizontalScroll;
-        dom.smallTapTargetsOnMobile = mobileMetrics.smallTargets;
-        const mobileScreenshot = await mobile.screenshot({ type: 'jpeg', quality: 70 });
-
-        return {
-          accessibility,
-          snapshot: {
-            requestedUrl: url.toString(),
-            finalUrl: page.url(),
-            title: await page.title(),
-            loadTimeMs,
-            httpStatus: response?.status() ?? null,
-            desktopScreenshot,
-            mobileScreenshot,
-            dom,
-            consoleErrors,
-          },
-        };
-      } finally {
-        await mobileCtx.close().catch(() => undefined);
+      const checkpoints: Checkpoint[] = [];
+      for (const [i, step] of plan.entries()) {
+        if (step.action !== 'evaluate') {
+          const done = checkpoints.length;
+          onProgress(at(done / total + 0.02), total > 1
+            ? `Página ${done + 1} de ${total}: ejecutando el paso ${i + 1} (${step.action})…`
+            : `Ejecutando el flujo: paso ${i + 1} de ${plan.length - 1} (${step.action})…`);
+          session.stepStart = Date.now();
+          const res = await runStep(page, step, i, proxy);
+          if (res) session.lastResponse = res;
+          await page.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => undefined);
+          await assertFinalUrlIsPublic(page);
+          await assertNotBotChallenge(page);
+          await dismissCookieBanners(page);
+          continue;
+        }
+        const n = checkpoints.length;
+        const prefix = total > 1 ? `Página ${n + 1} de ${total}: ` : '';
+        const label = step.value?.trim() || (total > 1 ? `Página ${n + 1}` : (await page.title()) || page.url());
+        const cp = await this.snapshot(session, browser, contexts, (frac, text) => onProgress(at((n + frac) / total), prefix + text));
+        checkpoints.push({ label: label.slice(0, 80), stepIndex: i, ...cp });
       }
+      return checkpoints;
     } finally {
-      await desktop.close().catch(() => undefined);
+      for (const c of contexts) await c.close().catch(() => undefined);
+      await proxy?.stop();
+    }
+  }
+
+  /** Captura completa de la página actual del recorrido (escritorio + móvil). */
+  private async snapshot(
+    s: Session,
+    browser: Browser,
+    contexts: BrowserContext[],
+    progress: (frac: number, text: string) => void,
+  ): Promise<{ snapshot: PageSnapshot; accessibility: AccessibilityResult }> {
+    const { page } = s;
+    progress(0.1, 'midiendo rendimiento y estructura…');
+    const { metrics: performance, loadMs } = await measurePerformance(page);
+    const dom = await extractDom(page);
+    progress(0.3, 'analizando accesibilidad WCAG con axe-core…');
+    const axe = await runAxe(page);
+    const { full: desktopScreenshot, tiles: desktopTiles, sections: desktopSections } = await desktopScreenshots(page);
+    progress(0.5, 'probando la navegación con teclado…');
+    const keyboard = await runKeyboardTest(page).catch((e) => {
+      this.logger.warn(`Prueba de teclado falló: ${e.message}`);
+      return null;
+    });
+    const accessibility: AccessibilityResult = { ...axe, keyboard, score: combinedAccessibilityScore(axe.axeScore, keyboard) };
+
+    // Móvil: reutiliza cookies y localStorage del escritorio (si el flujo inició sesión, el móvil también la tiene)
+    progress(0.7, 'abriendo la página en móvil…');
+    const mobileCtx = await browser.newContext({
+      viewport: MOBILE_VIEWPORT, isMobile: true, hasTouch: true, deviceScaleFactor: 2, locale: 'es-EC', bypassCSP: true,
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+      storageState: await s.desktop.storageState(),
+      ...s.proxyOpt,
+    });
+    contexts.push(mobileCtx);
+    try {
+      const mobile = await mobileCtx.newPage();
+      await mobile.goto(page.url(), { waitUntil: 'load', timeout: NAV_TIMEOUT_MS }).catch((e) => {
+        throw new BadRequestException(navigationError(e, s.proxy));
+      });
+      await mobile.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => undefined);
+      await dismissCookieBanners(mobile);
+      const mobileMetrics = await mobile.evaluate(() => {
+        const targets = Array.from(document.querySelectorAll('a, button, input, select, textarea, [role="button"]'));
+        const small = targets.filter((el) => {
+          const r = (el as HTMLElement).getBoundingClientRect();
+          const style = getComputedStyle(el as HTMLElement);
+          if (r.width === 0 || r.height === 0 || style.visibility === 'hidden') return false;
+          return r.width < 24 || r.height < 24; // WCAG 2.2 SC 2.5.8 (mínimo 24x24 px)
+        }).length;
+        return {
+          horizontalScroll: document.documentElement.scrollWidth > window.innerWidth + 2,
+          smallTargets: small,
+        };
+      });
+      dom.horizontalScrollOnMobile = mobileMetrics.horizontalScroll;
+      dom.smallTapTargetsOnMobile = mobileMetrics.smallTargets;
+      const { full: mobileScreenshot, tiles: mobileTiles, sections: mobileSections } = await mobileScreenshots(mobile);
+      progress(1, 'captura lista.');
+
+      return {
+        accessibility,
+        snapshot: {
+          requestedUrl: s.requestedUrl,
+          finalUrl: page.url(),
+          title: await page.title(),
+          loadTimeMs: loadMs ?? Date.now() - s.stepStart,
+          httpStatus: s.lastResponse?.status() ?? null,
+          desktopScreenshot,
+          mobileScreenshot,
+          desktopTiles,
+          mobileTiles,
+          desktopSections,
+          mobileSections,
+          dom,
+          consoleErrors: [...s.consoleErrors],
+          performance,
+          blockedRequests: s.proxy ? [...s.proxy.blocked] : [],
+        },
+      };
+    } finally {
+      await mobileCtx.close().catch(() => undefined);
+      contexts.splice(contexts.indexOf(mobileCtx), 1);
+    }
+  }
+
+  /** Convierte HTML propio (el informe) en PDF, sin JavaScript ni acceso a la red. */
+  async renderPdf(html: string): Promise<Buffer> {
+    const browser = await this.getBrowser();
+    const ctx = await browser.newContext({ javaScriptEnabled: false });
+    try {
+      await ctx.route('**/*', (route) => route.abort('blockedbyclient'));
+      const page = await ctx.newPage();
+      await page.setContent(html, { waitUntil: 'load' });
+      return await page.pdf({
+        format: 'A4',
+        printBackground: true,
+        margin: { top: '14mm', bottom: '16mm', left: '12mm', right: '12mm' },
+        displayHeaderFooter: true,
+        headerTemplate: '<div></div>',
+        footerTemplate:
+          '<div style="font-size:8px;width:100%;text-align:center;color:#666">Informe de usabilidad · página <span class="pageNumber"></span> de <span class="totalPages"></span></div>',
+      });
+    } finally {
+      await ctx.close().catch(() => undefined);
     }
   }
 }
 
 // ----------------------------------------------------------------------------
 
-function isPrivateAddress(ip: string): boolean {
-  if (net.isIPv6(ip)) {
-    const v = ip.toLowerCase();
-    if (v.startsWith('::ffff:')) return isPrivateAddress(v.slice(7));
-    return v === '::1' || v === '::' || v.startsWith('fc') || v.startsWith('fd') || v.startsWith('fe80');
+function navigationError(e: any, proxy: GuardProxy | null): string {
+  const msg = String(e?.message ?? e).split('\n')[0];
+  if (proxy?.blocked.length && /ERR_TUNNEL_CONNECTION_FAILED|ERR_BLOCKED/.test(msg)) {
+    return 'La página redirige a una dirección privada o local; se bloqueó por seguridad.';
   }
-  const [a, b] = ip.split('.').map(Number);
-  return (
-    a === 10 || a === 127 || a === 0 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127)
+  return `No se pudo abrir la página: ${msg}`;
+}
+
+/** Una redirección HTTP a una IP privada ya la bloquea el proxy; esto cubre el caso sin proxy o con 403 del proxy. */
+/** Pantallas de verificación anti-bots (Cloudflare, etc.) que se muestran en lugar del sitio. */
+const CHALLENGE_TITLE = /^(just a moment|un momento|attention required|verifying you are human|checking your browser|verificando)/i;
+const CHALLENGE_SELECTOR = '#challenge-form, #cf-challenge-running, #challenge-running, [name="cf-turnstile-response"], iframe[src*="challenges.cloudflare.com"]';
+
+async function isBotChallenge(page: Page): Promise<boolean> {
+  const title = await page.title().catch(() => '');
+  if (CHALLENGE_TITLE.test(title.trim())) return true;
+  return (await page.locator(CHALLENGE_SELECTOR).count().catch(() => 0)) > 0;
+}
+
+/**
+ * Si el sitio muestra una verificación anti-bots, se espera unos segundos por si se resuelve sola
+ * (como una carga normal). Si sigue ahí, se detiene la evaluación: el agente no intenta saltarse
+ * esas protecciones y evaluar esa pantalla daría un informe engañoso.
+ */
+export async function assertNotBotChallenge(page: Page) {
+  if (!(await isBotChallenge(page))) return;
+  for (let i = 0; i < 8; i++) {
+    await page.waitForTimeout(1000);
+    if (!(await isBotChallenge(page))) {
+      await page.waitForLoadState('load', { timeout: STEP_TIMEOUT_MS }).catch(() => undefined);
+      return;
+    }
+  }
+  throw new BadRequestException(
+    'El sitio muestra una verificación anti-bots (por ejemplo, "Just a moment…" de Cloudflare) en lugar de su contenido, ' +
+      'así que no se puede evaluar automáticamente: el informe sería de esa pantalla y no del sitio. ' +
+      'Pruebe con otra página del mismo tipo o, si el sitio es suyo, permita el acceso del agente o evalúe una copia en desarrollo.',
   );
+}
+
+async function assertFinalUrlIsPublic(page: Page) {
+  if (privateUrlsAllowed()) return;
+  const host = new URL(page.url()).hostname;
+  if ((await lookupHost(host)).privateHost) {
+    throw new BadRequestException('La página redirige a una dirección privada o local; se bloqueó por seguridad.');
+  }
+}
+
+/** Ejecuta un paso del flujo. Devuelve la respuesta si hubo una navegación con goto. */
+async function runStep(page: Page, s: FlowStep, i: number, proxy: GuardProxy | null) {
+  const label = `Paso ${i + 1} (${s.action}${s.selector ? ` ${s.selector}` : ''})`;
+  let response: Awaited<ReturnType<Page['goto']>> = null;
+  try {
+    switch (s.action) {
+      case 'goto': {
+        const target = await assertPublicUrl(new URL(s.value ?? '', page.url()).toString());
+        response = await page.goto(target.toString(), { waitUntil: 'load', timeout: NAV_TIMEOUT_MS });
+        break;
+      }
+      case 'click':
+        await page.locator(s.selector!).first().click({ timeout: STEP_TIMEOUT_MS });
+        break;
+      case 'fill':
+        await page.locator(s.selector!).first().fill(s.value ?? '', { timeout: STEP_TIMEOUT_MS });
+        break;
+      case 'press':
+        if (s.selector) await page.locator(s.selector).first().press(s.value || 'Enter', { timeout: STEP_TIMEOUT_MS });
+        else await page.keyboard.press(s.value || 'Enter');
+        break;
+      case 'wait':
+        if (s.selector) await page.locator(s.selector).first().waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS });
+        else await page.waitForTimeout(Math.min(Math.max(Number(s.value) || 1000, 0), STEP_TIMEOUT_MS));
+        break;
+    }
+    await page.waitForLoadState('load', { timeout: STEP_TIMEOUT_MS }).catch(() => undefined);
+  } catch (e: any) {
+    if (e instanceof BadRequestException) throw e;
+    throw new BadRequestException(`${label} falló: ${navigationError(e, proxy).replace('No se pudo abrir la página: ', '')}`);
+  }
+  return response;
+}
+
+/** Core Web Vitals de la última carga de página (Performance API del navegador). */
+async function measurePerformance(page: Page): Promise<{ metrics: PerformanceMetrics; loadMs: number | null }> {
+  const raw = await page
+    .evaluate(
+      () =>
+        new Promise<{ lcp: number | null; cls: number | null; fcp: number | null; ttfb: number | null; dcl: number | null; load: number | null; requests: number; transferKb: number }>((resolve) => {
+          let lcp: number | null = null;
+          let cls = 0;
+          try {
+            new PerformanceObserver((list) => {
+              for (const e of list.getEntries() as any[]) lcp = e.renderTime || e.loadTime || e.startTime;
+            }).observe({ type: 'largest-contentful-paint', buffered: true });
+            new PerformanceObserver((list) => {
+              for (const e of list.getEntries() as any[]) if (!e.hadRecentInput) cls += e.value;
+            }).observe({ type: 'layout-shift', buffered: true });
+          } catch {
+            /* navegador sin soporte */
+          }
+          setTimeout(() => {
+            const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+            const fcp = performance.getEntriesByName('first-contentful-paint')[0];
+            const resources = performance.getEntriesByType('resource') as PerformanceResourceTiming[];
+            const bytes = resources.reduce((a, r) => a + (r.transferSize || 0), nav?.transferSize || 0);
+            resolve({
+              lcp,
+              cls: Math.round(cls * 1000) / 1000,
+              fcp: fcp ? fcp.startTime : null,
+              ttfb: nav ? nav.responseStart : null,
+              dcl: nav ? nav.domContentLoadedEventEnd : null,
+              load: nav && nav.loadEventEnd > 0 ? nav.loadEventEnd : null,
+              requests: resources.length + 1,
+              transferKb: Math.round(bytes / 1024),
+            });
+          }, 500);
+        }),
+    )
+    .catch(() => ({ lcp: null, cls: null, fcp: null, ttfb: null, dcl: null, load: null, requests: 0, transferKb: 0 }));
+  const r = (v: number | null) => (v === null ? null : Math.round(v));
+  const metrics = buildPerformance({
+    lcpMs: r(raw.lcp),
+    cls: raw.cls,
+    fcpMs: r(raw.fcp),
+    ttfbMs: r(raw.ttfb),
+    domContentLoadedMs: r(raw.dcl),
+    requests: raw.requests,
+    transferKb: raw.transferKb,
+  });
+  return { metrics, loadMs: r(raw.load) };
+}
+
+/**
+ * Recorre la página con Tab (como un usuario de teclado) y comprueba:
+ * foco visible en cada elemento (WCAG 2.4.7), trampas de foco (2.1.2) y enlace para saltar al contenido (2.4.1).
+ */
+async function runKeyboardTest(page: Page): Promise<KeyboardResult> {
+  // Sin transiciones: si no, el estilo de foco se lee a mitad de la animación
+  const noMotion = await page.addStyleTag({ content: '*,*::before,*::after{transition:none!important;animation:none!important}' });
+  try {
+    return await tabThrough(page);
+  } finally {
+    // El recorrido sigue usando esta página: se deja como estaba
+    await noMotion.evaluate((el) => (el as HTMLElement).remove()).catch(() => undefined);
+    await page
+      .evaluate(() => {
+        (document.activeElement as HTMLElement | null)?.blur?.();
+        window.scrollTo(0, 0);
+      })
+      .catch(() => undefined);
+  }
+}
+
+async function tabThrough(page: Page): Promise<KeyboardResult> {
+  const focusableCount = await page.evaluate(() => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    window.scrollTo(0, 0);
+    const sel = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"], summary, iframe';
+    return Array.from(document.querySelectorAll(sel)).filter((el) => {
+      const r = (el as HTMLElement).getBoundingClientRect();
+      const s = getComputedStyle(el as HTMLElement);
+      return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+    }).length;
+  });
+
+  const seen: number[] = [];
+  const examples: string[] = [];
+  let without = 0;
+  let trapDetected = false;
+  let trapElement: string | null = null;
+  let firstIsSkipLink = false;
+  let completedCycle = false;
+  let lastId = -1;
+  let repeats = 0;
+
+  for (let i = 0; i < MAX_TAB_STOPS; i++) {
+    await page.keyboard.press('Tab');
+    const info = await page.evaluate(() => {
+      const el = document.activeElement as HTMLElement | null;
+      if (!el || el === document.body || el === document.documentElement) return null;
+      const w = window as any;
+      w.__uaIds ??= new WeakMap();
+      w.__uaNext ??= 1;
+      if (!w.__uaIds.has(el)) w.__uaIds.set(el, w.__uaNext++);
+      const text = (el.getAttribute('aria-label') || el.textContent || (el as HTMLInputElement).placeholder || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+      const label = `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}${text ? ` "${text}"` : ''}`;
+      const snap = (s: CSSStyleDeclaration) =>
+        [
+          s.outlineStyle === 'none' || parseFloat(s.outlineWidth) === 0 ? 'none' : `${s.outlineStyle} ${s.outlineWidth} ${s.outlineColor}`,
+          s.boxShadow, s.backgroundColor, s.borderColor, s.color, s.textDecorationLine,
+        ].join('|');
+      const focused = snap(getComputedStyle(el));
+      el.blur();
+      const unfocused = snap(getComputedStyle(el));
+      el.focus({ preventScroll: true });
+      const href = el.getAttribute('href') ?? '';
+      return {
+        id: w.__uaIds.get(el) as number,
+        label,
+        iframe: el.tagName === 'IFRAME',
+        inModal: !!el.closest('[aria-modal="true"], dialog[open]'),
+        visibleFocus: focused !== unfocused,
+        skip: el.tagName === 'A' && href.startsWith('#') && /saltar|skip|ir al contenido|contenido principal|main content/i.test(text),
+      };
+    });
+
+    if (!info) {
+      if (seen.length) {
+        completedCycle = true;
+        break;
+      }
+      continue;
+    }
+    if (seen.length && info.id === seen[0]) {
+      completedCycle = true;
+      break;
+    }
+    if (i === 0 || !seen.length) firstIsSkipLink = info.skip;
+    // Un iframe de otro origen retiene el foco mientras se recorre por dentro; no es trampa.
+    if (!info.iframe && !info.inModal) {
+      if (info.id === lastId) repeats++;
+      else repeats = 0;
+      const loopedBack = info.id !== lastId && seen.includes(info.id);
+      if (repeats >= 2 || loopedBack) {
+        trapDetected = true;
+        trapElement = info.label;
+        break;
+      }
+    }
+    lastId = info.id;
+    if (!seen.includes(info.id)) {
+      seen.push(info.id);
+      if (!info.visibleFocus && !info.iframe) {
+        without++;
+        if (examples.length < 5) examples.push(info.label);
+      }
+    }
+  }
+
+  const result = {
+    tabStops: seen.length,
+    focusableCount,
+    withoutVisibleFocus: without,
+    examplesWithoutFocus: examples,
+    trapDetected,
+    trapElement,
+    firstIsSkipLink,
+    completedCycle,
+  };
+  return { ...result, score: keyboardScore(result) };
 }
 
 async function dismissCookieBanners(page: Page) {
@@ -160,18 +521,50 @@ async function dismissCookieBanners(page: Page) {
   }
 }
 
-async function fullPageScreenshot(page: Page): Promise<Buffer> {
+
+
+/**
+ * Escritorio:
+ * - full: página completa a 1x (respaldo e informes anteriores).
+ * - tiles: trozos de 1400 px a 1x para la IA.
+ * - sections: una pantalla (900 px) por imagen a 2x, para que el usuario vea cada parte con detalle.
+ */
+async function desktopScreenshots(page: Page): Promise<{ full: Buffer; tiles: Buffer[]; sections: Buffer[] }> {
   const height = await page.evaluate(() => document.documentElement.scrollHeight);
-  const clipHeight = Math.min(Math.max(height, DESKTOP_VIEWPORT.height), MAX_SCREENSHOT_HEIGHT);
-  return page.screenshot({
-    type: 'jpeg',
-    quality: 70,
-    fullPage: true,
-    clip: { x: 0, y: 0, width: DESKTOP_VIEWPORT.width, height: clipHeight },
-  });
+  const total = Math.min(Math.max(height, DESKTOP_VIEWPORT.height), MAX_SCREENSHOT_HEIGHT);
+  const shot = (y: number, h: number, scale: 'css' | 'device', quality: number) =>
+    page.screenshot({ type: 'jpeg', quality, fullPage: true, scale, clip: { x: 0, y, width: DESKTOP_VIEWPORT.width, height: h } });
+  const full = await shot(0, total, 'css', 70);
+  const tiles: Buffer[] = [];
+  for (let y = 0; y < total && tiles.length < MAX_DESKTOP_TILES; y += DESKTOP_TILE_HEIGHT) {
+    tiles.push(await shot(y, Math.min(DESKTOP_TILE_HEIGHT, total - y), 'css', 70));
+  }
+  const sections: Buffer[] = [];
+  for (let y = 0; y < total && sections.length < MAX_DESKTOP_SECTIONS; y += DESKTOP_SECTION_HEIGHT) {
+    const h = Math.min(DESKTOP_SECTION_HEIGHT, total - y);
+    if (h < 120 && sections.length) break; // un resto de pocos píxeles no aporta
+    sections.push(await shot(y, h, 'device', SECTION_QUALITY));
+  }
+  return { full, tiles, sections };
 }
 
-async function runAxe(page: Page): Promise<AccessibilityResult> {
+/** Móvil (ya a 2x): página completa, una pantalla por sección para el usuario y las primeras pantallas para la IA. */
+async function mobileScreenshots(page: Page): Promise<{ full: Buffer; tiles: Buffer[]; sections: Buffer[] }> {
+  const height = await page.evaluate(() => document.documentElement.scrollHeight);
+  const total = Math.min(Math.max(height, MOBILE_VIEWPORT.height), MAX_MOBILE_HEIGHT);
+  const shot = (y: number, h: number, quality: number) =>
+    page.screenshot({ type: 'jpeg', quality, fullPage: true, clip: { x: 0, y, width: MOBILE_VIEWPORT.width, height: h } });
+  const full = await shot(0, total, 70);
+  const sections: Buffer[] = [];
+  for (let y = 0; y < total && sections.length < Math.max(MAX_MOBILE_SECTIONS, MAX_MOBILE_TILES); y += MOBILE_VIEWPORT.height) {
+    const h = Math.min(MOBILE_VIEWPORT.height, total - y);
+    if (h < 120 && sections.length) break;
+    sections.push(await shot(y, h, SECTION_QUALITY));
+  }
+  return { full, tiles: sections.slice(0, MAX_MOBILE_TILES), sections: sections.slice(0, MAX_MOBILE_SECTIONS) };
+}
+
+async function runAxe(page: Page): Promise<Omit<AccessibilityResult, 'keyboard' | 'score'>> {
   await page.addScriptTag({ path: require.resolve('axe-core/axe.min.js') });
   const locale = require('axe-core/locales/es.json');
   const raw = await page.evaluate(async (esLocale) => {
@@ -213,7 +606,7 @@ async function runAxe(page: Page): Promise<AccessibilityResult> {
     violations,
     passesCount: raw.passes,
     incompleteCount: raw.incomplete,
-    score: accessibilityScore(raw.passes, violations),
+    axeScore: accessibilityScore(raw.passes, violations),
   };
 }
 
@@ -228,17 +621,6 @@ function formatWcagTags(tags: string[]): string[] {
     if (t === 'best-practice') out.add('Buena práctica');
   }
   return [...out];
-}
-
-/**
- * Puntaje de accesibilidad (0-100): reglas aprobadas frente a reglas incumplidas
- * ponderadas por impacto (crítico 4, grave 3, moderado 2, menor 1).
- */
-export function accessibilityScore(passes: number, violations: AxeViolationSummary[]): number {
-  const weight = { critical: 4, serious: 3, moderate: 2, minor: 1 } as const;
-  const penalty = violations.reduce((acc, v) => acc + (v.impact ? weight[v.impact] : 1), 0);
-  if (passes + penalty === 0) return 100;
-  return Math.round((100 * passes) / (passes + penalty));
 }
 
 async function extractDom(page: Page): Promise<DomSummary> {
