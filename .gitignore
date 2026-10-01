@@ -4,3 +4,5 @@ dist/
 backend/data/
 *.log
 coverage/
+backend/.bench/
+*.tsbuildinfo
