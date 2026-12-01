@@ -6,7 +6,9 @@ import { ExcelReportService } from './services/excel-report.service';
 import { GeminiService } from './services/gemini.service';
 import { LocalLlmService } from './services/local-llm.service';
 import { PageCrawlerService } from './services/page-crawler.service';
+import { NvidiaService } from './services/nvidia.service';
 import { PdfReportService } from './services/pdf-report.service';
+import { RedesignService } from './services/redesign.service';
 import { UsabilityAgentService } from './services/usability-agent.service';
 import { UsabilityAgentController } from './usability-agent.controller';
 
@@ -17,7 +19,8 @@ import { UsabilityAgentController } from './usability-agent.controller';
   ],
   controllers: [UsabilityAgentController],
   providers: [
-    PageCrawlerService, GeminiService, LocalLlmService, AiService, ExcelReportService, PdfReportService, EvaluationStoreService, UsabilityAgentService,
+    PageCrawlerService, GeminiService, NvidiaService, LocalLlmService, AiService, ExcelReportService, PdfReportService, EvaluationStoreService,
+    RedesignService, UsabilityAgentService,
   ],
   exports: [UsabilityAgentService],
 })

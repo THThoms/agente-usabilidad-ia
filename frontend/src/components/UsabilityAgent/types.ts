@@ -108,7 +108,18 @@ export interface Report {
   backlog: { code: string; finding: string; story: string; acceptanceCriteria: string[]; priority: string; severity: number }[];
   /** Plan de mejora (informes anteriores no lo tienen). */
   recommendations?: ImprovementRecommendation[];
+  /** Imagen de la página con las mejoras aplicadas, generada por IA. */
+  redesign?: { model: string; createdAt: string };
+  /** Se evaluó con sesión iniciada (las credenciales no se guardan). */
+  login?: { used: true; loginUrl?: string };
   scores: Scores;
+}
+
+/** Usuario y contraseña de un solo uso para páginas con inicio de sesión. */
+export interface LoginCredentials {
+  loginUrl?: string;
+  username: string;
+  password: string;
 }
 
 export interface JourneyPageSummary {

@@ -25,6 +25,13 @@ const STEP_TIMEOUT_MS = 10000;
 
 export type ProgressFn = (progress: number, step: string) => void;
 
+/** Credenciales de un solo uso: se usan para iniciar sesión y no se guardan en ningún lado. */
+export interface LoginCredentials {
+  loginUrl?: string;
+  username: string;
+  password: string;
+}
+
 /** Una página evaluada del recorrido. */
 export interface Checkpoint {
   label: string;
@@ -84,8 +91,10 @@ export class PageCrawlerService implements OnModuleDestroy {
     steps: FlowStep[] = [],
     onProgress: ProgressFn = () => undefined,
     range: [number, number] = [10, 50],
+    credentials?: LoginCredentials,
   ): Promise<Checkpoint[]> {
     const url = await assertPublicUrl(rawUrl);
+    const loginUrl = credentials?.loginUrl ? await assertPublicUrl(credentials.loginUrl) : null;
     const hasCheckpoints = steps.some((s) => s.action === 'evaluate');
     const plan: FlowStep[] = hasCheckpoints ? steps : [...steps, { action: 'evaluate' }];
     const total = plan.filter((s) => s.action === 'evaluate').length;
@@ -113,13 +122,26 @@ export class PageCrawlerService implements OnModuleDestroy {
       const session: Session = {
         page, desktop, proxy, proxyOpt, consoleErrors, requestedUrl: url.toString(), lastResponse: null, stepStart: Date.now(),
       };
-      session.lastResponse = await page.goto(url.toString(), { waitUntil: 'load', timeout: NAV_TIMEOUT_MS }).catch((e) => {
-        throw new BadRequestException(navigationError(e, proxy));
-      });
-      await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => undefined);
-      await assertFinalUrlIsPublic(page);
-      await assertNotBotChallenge(page);
-      await dismissCookieBanners(page);
+      const open = async (target: URL) => {
+        session.lastResponse = await page.goto(target.toString(), { waitUntil: 'load', timeout: NAV_TIMEOUT_MS }).catch((e) => {
+          throw new BadRequestException(navigationError(e, proxy));
+        });
+        await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => undefined);
+        await assertFinalUrlIsPublic(page);
+        await assertNotBotChallenge(page);
+        await dismissCookieBanners(page);
+      };
+      await open(loginUrl ?? url);
+      if (credentials) {
+        onProgress(at(0.03), 'Iniciando sesión con el usuario indicado…');
+        await logIn(page, credentials);
+        await assertFinalUrlIsPublic(page);
+        await assertNotBotChallenge(page);
+        // Con una página de login aparte se vuelve a la URL a evaluar, ya con la sesión iniciada
+        if (loginUrl) await open(url);
+        else await dismissCookieBanners(page);
+        session.stepStart = Date.now();
+      }
 
       const checkpoints: Checkpoint[] = [];
       for (const [i, step] of plan.entries()) {
@@ -252,6 +274,23 @@ export class PageCrawlerService implements OnModuleDestroy {
       await ctx.close().catch(() => undefined);
     }
   }
+
+  /**
+   * Dibuja HTML generado por la IA (la maqueta del rediseño) y devuelve la captura de la primera pantalla.
+   * Sin JavaScript y sin red: el HTML no puede ejecutar código ni cargar nada de afuera.
+   */
+  async renderHtmlScreenshot(html: string, width = 1366, height = 900): Promise<Buffer> {
+    const browser = await this.getBrowser();
+    const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2, javaScriptEnabled: false });
+    try {
+      await ctx.route('**/*', (route) => route.abort('blockedbyclient'));
+      const page = await ctx.newPage();
+      await page.setContent(html, { waitUntil: 'load', timeout: 20_000 });
+      return await page.screenshot({ type: 'jpeg', quality: 85 });
+    } finally {
+      await ctx.close().catch(() => undefined);
+    }
+  }
 }
 
 // ----------------------------------------------------------------------------
@@ -302,6 +341,91 @@ async function assertFinalUrlIsPublic(page: Page) {
   if ((await lookupHost(host)).privateHost) {
     throw new BadRequestException('La página redirige a una dirección privada o local; se bloqueó por seguridad.');
   }
+}
+
+const PASSWORD_INPUT = 'input[type="password"]:visible';
+const USERNAME_INPUT = [
+  'input[autocomplete="username"]', 'input[type="email"]', 'input[name*="user" i]', 'input[name*="email" i]', 'input[name*="login" i]',
+  'input[name*="correo" i]', 'input[name*="usuario" i]', 'input[id*="user" i]', 'input[id*="email" i]', 'input[id*="login" i]',
+  'input[type="text"]', 'input:not([type])',
+].map((sel) => `${sel}:visible`).join(', ');
+
+/**
+ * Inicia sesión en la página actual: busca el campo de contraseña y el de usuario/correo, los llena y envía
+ * el formulario. Admite el login en dos pasos (primero el usuario y luego la contraseña).
+ * Los mensajes de error nunca incluyen las credenciales.
+ */
+async function logIn(page: Page, c: LoginCredentials) {
+  const fail = (msg: string) => new BadRequestException(msg);
+  try {
+    let password = page.locator(PASSWORD_INPUT).first();
+    const user = page.locator(USERNAME_INPUT).first();
+    if (!(await password.count())) {
+      // Login en dos pasos: usuario → "Siguiente" → contraseña
+      if (!(await user.count())) {
+        throw fail('No se encontró un formulario de inicio de sesión en la página. Indique la URL de la página de login en "URL de inicio de sesión".');
+      }
+      await user.fill(c.username, { timeout: STEP_TIMEOUT_MS });
+      await submitFrom(page, user);
+      password = page.locator(PASSWORD_INPUT).first();
+      await password.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS }).catch(() => {
+        throw fail('Después de ingresar el usuario no apareció el campo de contraseña. Revise el usuario o la URL de inicio de sesión.');
+      });
+    } else if (await user.count()) {
+      await user.fill(c.username, { timeout: STEP_TIMEOUT_MS });
+    }
+    await password.fill(c.password, { timeout: STEP_TIMEOUT_MS });
+    await submitFrom(page, password);
+    await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => undefined);
+    // Si el campo de contraseña sigue a la vista, el sitio rechazó el inicio de sesión
+    if (await page.locator(PASSWORD_INPUT).count()) {
+      await page.waitForTimeout(1500);
+      if (await page.locator(PASSWORD_INPUT).count()) {
+        throw fail(
+          (await hasLoginError(page))
+            ? 'No se pudo iniciar sesión: el sitio no aceptó el usuario o la contraseña.'
+            : 'No se pudo iniciar sesión: el sitio sigue mostrando el formulario de acceso. Revise el usuario y la contraseña.',
+        );
+      }
+    }
+  } catch (e) {
+    if (e instanceof BadRequestException) throw e;
+    // El error de Playwright podría incluir lo que se escribió: se reemplaza por un mensaje genérico
+    throw fail('No se pudo completar el inicio de sesión en la página (el formulario no respondió como se esperaba).');
+  }
+}
+
+/** Envía el formulario del campo: Enter y, si la página no cambia, el botón de envío. */
+async function submitFrom(page: Page, field: ReturnType<Page['locator']>) {
+  // Si Enter ya envió el formulario (navegación o una petición POST), no se vuelve a enviar:
+  // un segundo intento fallido podría bloquear la cuenta en sitios reales.
+  let sent = false;
+  const onNav = (f: ReturnType<Page['mainFrame']>) => f === page.mainFrame() && (sent = true);
+  const onReq = (r: { method(): string }) => r.method() !== 'GET' && (sent = true);
+  page.on('framenavigated', onNav);
+  page.on('request', onReq);
+  try {
+    await field.press('Enter', { timeout: STEP_TIMEOUT_MS });
+    await page.waitForLoadState('load', { timeout: STEP_TIMEOUT_MS }).catch(() => undefined);
+    await page.waitForTimeout(800);
+  } finally {
+    page.off('framenavigated', onNav);
+    page.off('request', onReq);
+  }
+  if (sent || !(await field.isVisible().catch(() => false))) return;
+  const button = page
+    .locator('button[type="submit"]:visible, input[type="submit"]:visible, form button:not([type="button"]):visible')
+    .first();
+  if (await button.count()) {
+    await button.click({ timeout: STEP_TIMEOUT_MS }).catch(() => undefined);
+    await page.waitForLoadState('load', { timeout: STEP_TIMEOUT_MS }).catch(() => undefined);
+    await page.waitForTimeout(800);
+  }
+}
+
+async function hasLoginError(page: Page): Promise<boolean> {
+  const text = await page.locator('[role="alert"]:visible, .error:visible, .alert-danger:visible').allInnerTexts().catch(() => []);
+  return text.some((t) => /incorrect|inválid|invalid|wrong|error|no coincide|failed/i.test(t));
 }
 
 /** Ejecuta un paso del flujo. Devuelve la respuesta si hubo una navegación con goto. */

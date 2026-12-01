@@ -42,6 +42,31 @@ class MaxEvaluateSteps implements ValidatorConstraintInterface {
   }
 }
 
+/**
+ * Usuario y contraseña para evaluar páginas que requieren iniciar sesión.
+ * Solo viven en memoria durante la captura: no se guardan en la base, el informe ni los registros.
+ */
+export class LoginCredentialsDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048)
+  @IsUrl(
+    { protocols: ['http', 'https'], require_protocol: true, require_tld: false },
+    { message: 'La URL de inicio de sesión debe empezar con http:// o https://' },
+  )
+  loginUrl?: string;
+
+  @IsString()
+  @IsNotEmpty({ message: 'Ingrese el usuario o correo para iniciar sesión.' })
+  @MaxLength(256)
+  username!: string;
+
+  @IsString()
+  @IsNotEmpty({ message: 'Ingrese la contraseña para iniciar sesión.' })
+  @MaxLength(256)
+  password!: string;
+}
+
 export class EvaluateUrlDto {
   @IsString()
   @IsNotEmpty({ message: 'La URL es obligatoria.' })
@@ -59,4 +84,9 @@ export class EvaluateUrlDto {
   @Type(() => FlowStepDto)
   @Validate(MaxEvaluateSteps)
   steps?: FlowStepDto[];
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => LoginCredentialsDto)
+  credentials?: LoginCredentialsDto;
 }

@@ -18,7 +18,8 @@ import {
 import { EvaluationStoreService, StoredEvaluation } from './evaluation-store.service';
 import { AiResult, AiService } from './ai.service';
 import { GeminiImage, GeminiQuotaError } from './gemini.service';
-import { Checkpoint, PageCrawlerService, ProgressFn } from './page-crawler.service';
+import { Checkpoint, LoginCredentials, PageCrawlerService, ProgressFn } from './page-crawler.service';
+import { RedesignService } from './redesign.service';
 
 /** Evaluaciones que corren a la vez (cada una abre 2 navegadores y hace varias consultas a la IA). */
 const MAX_CONCURRENT = Math.max(1, Number(process.env.USABILITY_MAX_CONCURRENT ?? 2));
@@ -27,16 +28,25 @@ const MAX_QUEUE = Math.max(0, Number(process.env.USABILITY_MAX_QUEUE ?? 10));
 /** 1 = una corrida de IA; 2 = dos corridas y se marcan los criterios en los que la IA no coincide consigo misma. */
 const CONSISTENCY_RUNS = Math.min(3, Math.max(1, Number(process.env.USABILITY_CONSISTENCY_RUNS ?? 1)));
 /** Corridas cuando responde el modelo local (lento): 1 por defecto. */
+/** Corridas cuando responde NVIDIA (temperatura 0, respuestas iguales): 1 por defecto. */
+const NVIDIA_CONSISTENCY_RUNS = Math.min(3, Math.max(1, Number(process.env.NVIDIA_CONSISTENCY_RUNS ?? 1)));
 const LOCAL_CONSISTENCY_RUNS = Math.min(3, Math.max(1, Number(process.env.LOCAL_LLM_CONSISTENCY_RUNS ?? 1)));
 /** Tiempo que un trabajo terminado sigue en memoria para que el frontend lea su estado. */
 const JOB_TTL_MS = 15 * 60 * 1000;
 /** Máximo de páginas (pasos `evaluate`) en un recorrido. */
 export const MAX_JOURNEY_PAGES = 5;
+/** Genera la imagen del rediseño al terminar cada evaluación de una página (si NVIDIA está configurado). */
+const REDESIGN_AUTO = process.env.REDESIGN_AUTO !== 'false';
 
 interface Job {
   state: BehaviorSubject<JobState>;
   url: string;
   steps: FlowStep[];
+  /** Solo en memoria y solo hasta terminar la captura; luego se borran. */
+  credentials?: LoginCredentials;
+  /** Para el informe: solo se anota que se inició sesión (y en qué URL), nunca el usuario ni la contraseña. */
+  loginUsed?: boolean;
+  loginUrl?: string;
 }
 
 /** Tramo de la barra de progreso: convierte una fracción 0-1 en porcentaje. */
@@ -63,12 +73,13 @@ export class UsabilityAgentService {
     private readonly crawler: PageCrawlerService,
     private readonly ai: AiService,
     private readonly store: EvaluationStoreService,
+    private readonly redesign: RedesignService,
   ) {}
 
   // ------------------------------------------------------------------ trabajos
 
   /** Crea la evaluación y responde al instante; el trabajo sigue en segundo plano. */
-  start(url: string, steps: FlowStep[] = []): JobState {
+  start(url: string, steps: FlowStep[] = [], credentials?: LoginCredentials): JobState {
     if (this.running >= MAX_CONCURRENT && this.waiting.length >= MAX_QUEUE) {
       throw new ServiceUnavailableException('Hay demasiadas evaluaciones en curso. Intente de nuevo en unos minutos.');
     }
@@ -78,7 +89,7 @@ export class UsabilityAgentService {
       id, url, kind: checkpoints > 0 ? 'journey' : 'page', pagesTotal: Math.max(1, checkpoints),
       status: 'queued', progress: 0, step: 'En cola…', queuePosition: null, error: null, createdAt: new Date().toISOString(),
     });
-    const job: Job = { state, url, steps };
+    const job: Job = { state, url, steps, credentials: credentials ? { ...credentials } : undefined };
     this.jobs.set(id, job);
 
     const run = () => void this.runJob(id, job);
@@ -107,14 +118,15 @@ export class UsabilityAgentService {
     const progress: ProgressFn = (p, step) => this.emit(job, { status: 'running', progress: p, step, queuePosition: null });
     try {
       progress(3, 'Iniciando…');
-      if (job.state.value.kind === 'journey') await this.evaluateJourney(id, job.url, job.steps, progress);
-      else await this.evaluatePage(id, job.url, job.steps, progress);
+      if (job.state.value.kind === 'journey') await this.evaluateJourney(id, job, progress);
+      else await this.evaluatePage(id, job, progress);
       this.emit(job, { status: 'done', progress: 100, step: 'Evaluación terminada.' });
     } catch (e: any) {
       const message = e?.response?.message ?? e?.message ?? 'No se pudo completar la evaluación.';
       this.logger.error(`Evaluación ${id} falló: ${message}`);
       this.emit(job, { status: 'error', step: 'Error', error: Array.isArray(message) ? message.join(' ') : String(message) });
     } finally {
+      job.credentials = undefined;
       job.state.complete();
       setTimeout(() => this.jobs.delete(id), JOB_TTL_MS).unref();
       const next = this.waiting.shift();
@@ -181,28 +193,62 @@ export class UsabilityAgentService {
   // ------------------------------------------------------------- evaluación
 
   /** Una sola página: la URL, o la página a la que se llega tras el flujo. */
-  private async evaluatePage(id: string, url: string, steps: FlowStep[], progress: ProgressFn) {
-    const [cp] = await this.crawler.captureCheckpoints(url, steps, progress, [8, 48]);
-    const report = await this.analyze(id, cp, steps, (frac, text) => progress(within([50, 96], frac), text));
+  private async evaluatePage(id: string, job: Job, progress: ProgressFn) {
+    const { url, steps } = job;
+    const cp = (await this.capture(job, progress, [8, 45]))[0];
+    let report = await this.analyze(id, cp, steps, (frac, text) => progress(within([47, 88], frac), text));
+    report = withLogin(report, job);
     await this.saveCheckpoint(report, cp);
+    if (REDESIGN_AUTO && this.redesign.available && report.recommendations?.length) {
+      progress(90, 'Generando la imagen de la página con las mejoras aplicadas…');
+      try {
+        report = await this.redesign.generate(report);
+      } catch (e: any) {
+        this.logger.warn(`No se pudo generar el rediseño de ${url}: ${e?.message}`);
+        report = { ...report, warnings: [...report.warnings, `No se pudo generar la imagen del rediseño: ${e?.response?.message ?? e?.message}. Puede intentarlo de nuevo desde la pestaña Mejoras.`] };
+        await this.saveCheckpoint(report, cp);
+      }
+    }
     return report;
+  }
+
+  /** Captura las páginas; las credenciales se descartan apenas termina la captura (con o sin error). */
+  private async capture(job: Job, progress: ProgressFn, span: Span) {
+    const credentials = job.credentials;
+    job.credentials = undefined;
+    job.loginUsed = !!credentials;
+    job.loginUrl = credentials?.loginUrl;
+    return this.crawler.captureCheckpoints(job.url, job.steps, progress, span, credentials);
+  }
+
+  /** Vuelve a generar la imagen del rediseño de una página ya evaluada. */
+  async regenerateRedesign(id: string): Promise<EvaluationReport> {
+    const report = this.getReport(id);
+    if (report.kind === 'journey') throw new NotFoundException('El rediseño se genera por página: abra una página del recorrido.');
+    return this.redesign.generate(report);
+  }
+
+  redesignImage(id: string) {
+    return this.store.redesign(id);
   }
 
   /**
    * Recorrido: el flujo se ejecuta una vez en el mismo navegador (se conserva la sesión) y se captura cada
    * página marcada con `evaluate`. Luego cada página se analiza por separado y al final se sintetiza el recorrido.
    */
-  private async evaluateJourney(id: string, url: string, steps: FlowStep[], progress: ProgressFn) {
-    const checkpoints = await this.crawler.captureCheckpoints(url, steps, progress, [5, 35]);
+  private async evaluateJourney(id: string, job: Job, progress: ProgressFn) {
+    const { url, steps } = job;
+    const checkpoints = await this.capture(job, progress, [5, 35]);
     const n = checkpoints.length;
     const createdAt = new Date().toISOString();
     const pages: EvaluationReport[] = [];
 
     for (const [i, cp] of checkpoints.entries()) {
       const span: Span = [within([36, 90], i / n), within([36, 90], (i + 1) / n)];
-      const report = await this.analyze(randomUUID(), cp, steps, (frac, text) => progress(within(span, frac), `Página ${i + 1} de ${n} (${cp.label}): ${lower(text)}`), {
+      let report = await this.analyze(randomUUID(), cp, steps, (frac, text) => progress(within(span, frac), `Página ${i + 1} de ${n} (${cp.label}): ${lower(text)}`), {
         id, index: i, label: cp.label,
       });
+      report = withLogin(report, job);
       await this.saveCheckpoint(report, cp);
       pages.push(report);
     }
@@ -319,9 +365,13 @@ export class UsabilityAgentService {
     let aiUsed = false;
     const models = new Set<string>();
     const fallbackReasons = new Set<string>();
+    const fallbackProviders = new Set<string>();
     const track = <T>(r: AiResult<T>) => {
       models.add(r.model);
-      if (r.fallbackReason) fallbackReasons.add(r.fallbackReason);
+      if (r.fallbackReason) {
+        fallbackReasons.add(r.fallbackReason);
+        fallbackProviders.add(r.provider);
+      }
       return r.data;
     };
 
@@ -330,13 +380,15 @@ export class UsabilityAgentService {
       warnings.push(this.ai.unavailableReason());
     } else {
       const local = provider === 'local';
-      // El modelo local responde siempre igual (temperatura 0): una segunda corrida no aporta nada
-      const runCount = local ? LOCAL_CONSISTENCY_RUNS : CONSISTENCY_RUNS;
+      // NVIDIA y el modelo local responden siempre igual (temperatura 0): una segunda corrida no aporta nada
+      const runCount = local ? LOCAL_CONSISTENCY_RUNS : provider === 'nvidia' ? NVIDIA_CONSISTENCY_RUNS : CONSISTENCY_RUNS;
       // Un modelo pequeño rinde mejor con tareas cortas: Nielsen, ISO + matriz y Gestalt en consultas separadas
       const split = local && process.env.LOCAL_LLM_SPLIT !== 'false';
       progress(0.05, local
         ? `El modelo local (${this.ai.localModelName}) evalúa Nielsen, ISO y Gestalt; puede tardar unos minutos…`
-        : runCount > 1
+        : provider === 'nvidia'
+          ? `NVIDIA (${this.ai.nvidiaModelName}) evalúa Nielsen, ISO y Gestalt…`
+          : runCount > 1
           ? `La IA evalúa Nielsen, ISO y Gestalt (${runCount} corridas para comprobar consistencia)…`
           : 'La IA evalúa Nielsen, ISO 9241-210 y Gestalt…');
       const parts: { kind: string; prompt: string; schema: object }[] = split
@@ -354,8 +406,8 @@ export class UsabilityAgentService {
           Promise.allSettled(parts.map((p) => this.ai.generateJson<any>(SYSTEM_PROMPT, p.prompt, images, p.schema))),
         ),
       );
-      // Si todo lo respondió el modelo local (p. ej. Gemini falló a mitad), las corridas son idénticas: se deja una
-      const allLocal = runsResults.flat().every((r) => r.status === 'rejected' || r.value.provider === 'local');
+      // Si todo lo respondió una IA determinista (NVIDIA o local, p. ej. porque Gemini falló a mitad), las corridas son idénticas: se deja una
+      const allLocal = runsResults.flat().every((r) => r.status === 'rejected' || r.value.provider !== 'gemini');
       const effective = allLocal ? runsResults.slice(0, 1) : runsResults;
 
       effective.forEach((results, run) => {
@@ -475,7 +527,9 @@ export class UsabilityAgentService {
 
     if (fallbackReasons.size) {
       warnings.unshift(
-        `Evaluado con el modelo local porque ${[...fallbackReasons].join(' y ')}. Es menos preciso que Gemini: revise la evidencia.`,
+        fallbackProviders.has('local')
+          ? `Evaluado con el modelo local porque ${[...fallbackReasons].join('; ')}. Es menos preciso que Gemini: revise la evidencia.`
+          : `Evaluado con NVIDIA (${this.ai.nvidiaModelName}) porque ${[...fallbackReasons].join('; ')}.`,
       );
     }
 
@@ -516,6 +570,11 @@ function lower(text: string) {
 }
 
 /** Los valores escritos en formularios no se guardan (pueden ser credenciales de prueba). */
+/** Marca que la página se evaluó con sesión iniciada (sin guardar el usuario ni la contraseña). */
+function withLogin(report: EvaluationReport, job: Job): EvaluationReport {
+  return job.loginUsed ? { ...report, login: { used: true, ...(job.loginUrl ? { loginUrl: job.loginUrl } : {}) } } : report;
+}
+
 function maskFlow(steps: FlowStep[]): FlowStep[] {
   return steps.map((s) => (s.action === 'fill' ? { ...s, value: '••••' } : s));
 }

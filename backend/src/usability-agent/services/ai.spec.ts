@@ -3,6 +3,8 @@ import { NIELSEN_HEURISTICS, ISO_9241_210_PRINCIPLES } from '../domain/criteria'
 import { shouldFallback } from './ai.service';
 import { GeminiQuotaError } from './gemini.service';
 import { chooseVisionModel, pickLocalImages, toJsonSchema } from './local-llm.service';
+import { NvidiaQuotaError } from './nvidia.service';
+import { extractHtml, redesignPrompt } from './redesign.service';
 
 describe('toJsonSchema (Gemini → JSON Schema estándar)', () => {
   const schema = toJsonSchema(heuristicSchema(NIELSEN_HEURISTICS, ISO_9241_210_PRINCIPLES.filter((c) => c.verifiableFromUI)));
@@ -48,7 +50,7 @@ describe('pickLocalImages', () => {
   });
 });
 
-describe('shouldFallback (cuándo pasar al modelo local)', () => {
+describe('shouldFallback (cuándo pasar al siguiente proveedor: Gemini → NVIDIA → local)', () => {
   it.each([
     [new GeminiQuotaError(), true],
     [new Error('Gemini respondió 429: Too many requests'), true],
@@ -56,7 +58,11 @@ describe('shouldFallback (cuándo pasar al modelo local)', () => {
     [Object.assign(new Error('This operation was aborted'), { name: 'AbortError' }), true],
     [new Error('fetch failed'), true],
     [new Error('Gemini respondió 400: invalid argument'), false],
-    [new Error('La respuesta de la IA no es JSON válido'), false],
+    [new Error('La respuesta de la IA no es JSON válido'), true],
+    [new NvidiaQuotaError(), true],
+    [new Error('NVIDIA respondió 429: rate limit'), true],
+    [new Error('NVIDIA respondió 502: bad gateway'), true],
+    [new Error('NVIDIA respondió 400: bad request'), false],
   ])('%s → %s', (err, expected) => {
     expect(shouldFallback(err)).toBe(expected);
   });
@@ -106,5 +112,24 @@ describe('heuristicSchema por partes (consultas separadas para el modelo local)'
   });
   it('completo (Gemini)', () => {
     expect((heuristicSchema(NIELSEN_HEURISTICS, iso) as any).required).toEqual(['nielsen', 'iso', 'courseMatrix']);
+  });
+});
+
+describe('rediseño con IA', () => {
+  it('extrae el HTML aunque venga dentro de ``` y con texto antes', () => {
+    const raw = ['Aquí está:', '```html', '<!doctype html><html><body><div>Hola</div></body></html>', '```', 'Listo.'].join('\n');
+    expect(extractHtml(raw)).toBe('<!doctype html><html><body><div>Hola</div></body></html>');
+  });
+
+  it('rechaza respuestas sin HTML', () => {
+    expect(extractHtml('No puedo hacerlo.')).toBeNull();
+  });
+
+  it('numera las recomendaciones para las etiquetas "Mejora N"', () => {
+    const rec = { title: 'Botón visible', problem: 'p', actions: ['Aumentar contraste.'], impact: 'Alto' as const, effort: 'Bajo' as const, area: 'Diseño visual', sourceCriteria: [] };
+    const prompt = redesignPrompt({ pageTitle: 'Tienda', finalUrl: 'https://x.test' }, [rec, { ...rec, title: 'Menú claro' }]);
+    expect(prompt).toContain('1. Botón visible (Diseño visual): Aumentar contraste.');
+    expect(prompt).toContain('2. Menú claro');
+    expect(prompt).toContain('"Mejora N"');
   });
 });

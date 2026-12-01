@@ -9,6 +9,8 @@ import type { StoredEvaluation } from './evaluation-store.service';
 interface Sections {
   desktop?: Buffer[];
   mobile?: Buffer[];
+  /** Imagen de la página con las mejoras aplicadas (si se generó). */
+  redesign?: Buffer | null;
 }
 
 /** Celdas del Resumen de una página, para que la hoja del recorrido las referencie con fórmulas. */
@@ -67,7 +69,7 @@ export class ExcelReportService {
     this.recommendationsSheet(wb.addWorksheet('Recomendaciones', { views: [{ state: 'frozen', ySplit: 4, showGridLines: false }] }), journey.recommendations ?? [], 'RECOMENDACIONES PARA MEJORAR EL RECORRIDO');
     const backlog = wb.addWorksheet('Backlog recorrido', { views: [{ state: 'frozen', ySplit: 3, showGridLines: false }] });
     const refs = pages.map((p, i) =>
-      this.addPageSheets(wb, p.report, p.desktopScreenshot, p.mobileScreenshot, { desktop: p.desktopSections, mobile: p.mobileSections }, `P${i + 1} `, `P${i + 1} · ${p.report.journey?.label ?? p.report.pageTitle}`),
+      this.addPageSheets(wb, p.report, p.desktopScreenshot, p.mobileScreenshot, { desktop: p.desktopSections, mobile: p.mobileSections, redesign: p.redesign }, `P${i + 1} `, `P${i + 1} · ${p.report.journey?.label ?? p.report.pageTitle}`),
     );
     this.methodologySheet(wb);
     this.journeySheet(overview, journey, refs);
@@ -89,6 +91,7 @@ export class ExcelReportService {
     const backlog = wb.addWorksheet(`${prefix}Backlog HU`, { views: [{ state: 'frozen', ySplit: 3, showGridLines: false }] });
     this.fillBacklogSheet(backlog, report.backlog, 'PRODUCT BACKLOG SUGERIDO — HALLAZGO → HISTORIA DE USUARIO');
     this.screenshotsSheet(wb, desktopShot, mobileShot, sections, prefix);
+    if (sections.redesign?.length && report.redesign) this.redesignSheet(wb, sections.desktop?.[0] ?? null, sections.redesign, report, prefix);
     return this.summarySheet(summary, report, { nielsenRange, gestaltRange, isoRange, matrixRef }, heading);
   }
 
@@ -627,6 +630,34 @@ export class ExcelReportService {
     const m = sections.mobile?.length ? sections.mobile : [mobile];
     column(d, 1, 760, 'Escritorio (1366 px de ancho)', d.length > 1 ? 'Sección' : 'Página completa');
     column(m, 14, 280, 'Móvil (390 px de ancho)', m.length > 1 ? 'Pantalla' : 'Página completa');
+  }
+
+  // ---------------------------------------------------------------- Rediseño
+  /** Antes y después: la primera pantalla real y la propuesta generada por IA con las mejoras. */
+  private redesignSheet(wb: ExcelJS.Workbook, before: Buffer | null, after: Buffer, report: EvaluationReport, prefix: string) {
+    const ws = wb.addWorksheet(`${prefix}Rediseño`, { views: [{ showGridLines: false }] });
+    ws.getColumn(2).width = 110;
+    const head = ws.getCell('B2');
+    head.value = 'PROPUESTA DE REDISEÑO (MAQUETA GENERADA POR IA)';
+    head.font = { bold: true, size: 13, color: { argb: COLORS.primary } };
+    const note = ws.getCell('B3');
+    note.value = `Generada con ${report.redesign!.model}. Cada etiqueta verde "Mejora N" corresponde a la recomendación N de la hoja ${prefix}Recomendaciones. Es una referencia visual aproximada, no un diseño final.`;
+    note.alignment = { wrapText: true, vertical: 'top' };
+    ws.getRow(3).height = 32;
+    const ROW_PX = 20;
+    const width = 760;
+    let row = 4;
+    for (const [label, img] of [['Antes · página actual', before], ['Después · propuesta con las mejoras', after]] as const) {
+      if (!img) continue;
+      const cell = ws.getCell(row + 1, 2);
+      cell.value = label;
+      cell.font = { bold: true, color: { argb: COLORS.naText } };
+      row += 1;
+      const { width: w, height: h } = jpegSize(img) ?? { width: 1366, height: 900 };
+      const height = Math.round((h * width) / w);
+      ws.addImage(wb.addImage({ buffer: img as any, extension: 'jpeg' }), { tl: { col: 1, row }, ext: { width, height } });
+      row += Math.ceil(height / ROW_PX) + 2;
+    }
   }
 
   // ------------------------------------------------------------ Metodología

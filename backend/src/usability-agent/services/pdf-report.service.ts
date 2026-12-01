@@ -17,7 +17,7 @@ export class PdfReportService {
 
   build(page: StoredEvaluation): Promise<Buffer> {
     return this.crawler.renderPdf(
-      renderHtml(page.report, page.desktopScreenshot, page.mobileScreenshot, { desktop: page.desktopSections, mobile: page.mobileSections }),
+      renderHtml(page.report, page.desktopScreenshot, page.mobileScreenshot, { desktop: page.desktopSections, mobile: page.mobileSections, redesign: page.redesign }),
     );
   }
 
@@ -85,6 +85,21 @@ function criteriaTable(title: string, items: CriterionEvaluation[]) {
 interface Sections {
   desktop?: Buffer[];
   mobile?: Buffer[];
+  /** Imagen de la página con las mejoras aplicadas (si se generó). */
+  redesign?: Buffer | null;
+}
+
+/** Antes / después: primera pantalla real y la propuesta generada por IA. */
+function redesignHtml(r: EvaluationReport, sections: Sections): string {
+  if (!sections.redesign?.length || !r.redesign) return '';
+  const src = (b: Buffer) => `data:image/jpeg;base64,${b.toString('base64')}`;
+  const before = sections.desktop?.[0];
+  return `
+  <h2 class="page-break">Propuesta de rediseño</h2>
+  <p class="muted">Maqueta aproximada generada por IA (${esc(r.redesign.model)}) aplicando las recomendaciones anteriores a la primera pantalla.
+  Cada etiqueta verde "Mejora N" corresponde a la recomendación N. Es una referencia visual, no un diseño final.</p>
+  ${before ? `<figure class="shot-desktop"><img src="${src(before)}"><figcaption>Antes · página actual</figcaption></figure>` : ''}
+  <figure class="shot-desktop"><img src="${src(sections.redesign)}"><figcaption>Después · propuesta con las mejoras</figcaption></figure>`;
 }
 
 export function renderHtml(r: EvaluationReport, desktopShot: Buffer, mobileShot: Buffer, sections: Sections = {}): string {
@@ -151,6 +166,7 @@ function pageBody(
   <p>${esc(r.executiveSummary)}</p>
   ${r.warnings.map((w) => `<div class="alert">${esc(w)}</div>`).join('')}
   ${recommendationsHtml(r.recommendations)}
+  ${redesignHtml(r, shotSections)}
 
   <h2>Rendimiento (Core Web Vitals)</h2>
   <table>
@@ -260,7 +276,7 @@ const STYLES = `
 /** Informe PDF de un recorrido: visión general y luego cada página con su detalle. */
 export function renderJourneyHtml(
   j: JourneyReport,
-  pages: { report: EvaluationReport; desktopScreenshot: Buffer; mobileScreenshot: Buffer; desktopSections?: Buffer[]; mobileSections?: Buffer[] }[],
+  pages: { report: EvaluationReport; desktopScreenshot: Buffer; mobileScreenshot: Buffer; desktopSections?: Buffer[]; mobileSections?: Buffer[]; redesign?: Buffer | null }[],
 ): string {
   const s = j.scores;
   const sections = (Object.keys(SCORE_WEIGHTS) as (keyof typeof SCORE_WEIGHTS)[]).map((key) => ({
@@ -321,7 +337,7 @@ export function renderJourneyHtml(
   </div>`).join('')}`;
 
   const detail = pages
-    .map((p, i) => `<div class="page-break"></div>${pageBody(p.report, p.desktopScreenshot, p.mobileScreenshot, `Página ${i + 1} de ${pages.length} · ${p.report.journey?.label ?? p.report.pageTitle}`, false, { desktop: p.desktopSections, mobile: p.mobileSections })}`)
+    .map((p, i) => `<div class="page-break"></div>${pageBody(p.report, p.desktopScreenshot, p.mobileScreenshot, `Página ${i + 1} de ${pages.length} · ${p.report.journey?.label ?? p.report.pageTitle}`, false, { desktop: p.desktopSections, mobile: p.mobileSections, redesign: p.redesign })}`)
     .join('');
   return htmlDocument('Informe de recorrido', overview + detail + '<div class="page-break"></div>' + methodologyHtml());
 }

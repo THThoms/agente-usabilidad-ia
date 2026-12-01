@@ -387,3 +387,28 @@
 .ua-rec-actions { margin: 6px 0 0 32px; padding-left: 18px; font-size: .9rem; }
 .ua-rec-actions li + li { margin-top: 2px; }
 @media (max-width: 560px) { .ua-rec-tags, .ua-rec-problem, .ua-rec-actions { margin-left: 0; } }
+
+/* ---------------------------------------------------------- Inicio de sesión */
+.ua-check { display: inline-flex; align-items: center; gap: 8px; margin-top: 14px; font-size: .92rem; cursor: pointer; }
+.ua-check input { width: 16px; height: 16px; accent-color: var(--ua-primary); }
+.ua-login { margin: 10px 0 0; padding: 12px; border: 1px solid var(--ua-border); border-radius: var(--ua-radius); background: var(--ua-surface-2); }
+.ua-login-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.ua-login-grid label { display: grid; gap: 4px; font-size: .86rem; font-weight: 600; }
+.ua-login-grid label .ua-muted { font-weight: 400; }
+.ua-login-wide { grid-column: 1 / -1; }
+.ua-login .ua-help { margin-top: 8px; }
+@media (max-width: 560px) { .ua-login-grid { grid-template-columns: 1fr; } }
+
+/* ------------------------------------------------------------------ Rediseño */
+.ua-redesign { margin: 0 0 18px; padding: 14px; border: 1px solid var(--ua-border); border-radius: var(--ua-radius); background: var(--ua-surface-2); }
+.ua-redesign-head { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
+.ua-redesign-head h4 { margin: 0 0 4px; font-size: 1rem; }
+.ua-redesign-head p { margin: 0; }
+.ua-seg { display: inline-flex; margin: 12px 0 8px; border: 1px solid var(--ua-border-strong); border-radius: var(--ua-radius); overflow: hidden; }
+.ua-seg button { padding: 6px 14px; border: 0; background: var(--ua-surface); color: var(--ua-text); font: inherit; font-size: .88rem; cursor: pointer; }
+.ua-seg button + button { border-left: 1px solid var(--ua-border-strong); }
+.ua-seg button[aria-pressed="true"] { background: var(--ua-primary); color: var(--ua-on-primary); }
+.ua-seg button:focus-visible { outline: 2px solid var(--ua-focus); outline-offset: -2px; }
+.ua-redesign-fig { margin: 0; }
+.ua-redesign-fig img { display: block; width: 100%; height: auto; border: 1px solid var(--ua-border); border-radius: var(--ua-radius-sm); background: #fff; }
+.ua-redesign-fig figcaption { margin-top: 6px; font-size: .84rem; }

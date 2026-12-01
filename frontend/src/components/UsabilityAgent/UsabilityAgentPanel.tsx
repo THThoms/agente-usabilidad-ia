@@ -5,7 +5,7 @@ import { FLOW_EXAMPLES, flowToText, MAX_JOURNEY_PAGES, parseFlow } from './flow'
 import HistoryView from './HistoryView';
 import JourneyView from './JourneyView';
 import ReportView from './ReportView';
-import { isJourney, type FlowStep, type JobState, type StoredReport } from './types';
+import { isJourney, type FlowStep, type JobState, type LoginCredentials, type StoredReport } from './types';
 import { Alert, Icon } from './ui';
 import './UsabilityAgentPanel.css';
 
@@ -35,6 +35,11 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
   const [url, setUrl] = useState('');
   const [flowOpen, setFlowOpen] = useState(false);
   const [flowText, setFlowText] = useState('');
+  // Inicio de sesión: solo en memoria del navegador hasta enviar; la contraseña se borra al enviar
+  const [needsLogin, setNeedsLogin] = useState(false);
+  const [loginUrl, setLoginUrl] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [job, setJob] = useState<JobState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<StoredReport | null>(null);
@@ -49,16 +54,21 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
 
   const flow = useMemo(() => parseFlow(flowText), [flowText]);
   const running = job?.status === 'queued' || job?.status === 'running';
+  const loginIncomplete = needsLogin && (!username.trim() || !password);
 
   useEffect(() => () => stopWatching.current(), []);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
-    if (flow.errors.length) return;
+    if (flow.errors.length || loginIncomplete) return;
     setError(null);
     setResult(null);
+    const credentials: LoginCredentials | undefined = needsLogin
+      ? { username: username.trim(), password, ...(loginUrl.trim() ? { loginUrl: loginUrl.trim() } : {}) }
+      : undefined;
+    setPassword(''); // no se deja la contraseña en pantalla ni en memoria del formulario
     try {
-      const started = await api.start(url.trim(), flow.steps);
+      const started = await api.start(url.trim(), flow.steps, credentials);
       setJob(started);
       stopWatching.current();
       stopWatching.current = api.watch(started.id, async (s) => {
@@ -78,8 +88,13 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
     }
   }
 
-  function prefill(targetUrl: string, steps: FlowStep[]) {
+  function prefill(targetUrl: string, steps: FlowStep[], login?: { loginUrl?: string }) {
     setUrl(targetUrl);
+    // Si se evaluó con sesión iniciada, se vuelve a pedir el usuario y la contraseña (no se guardaron)
+    setNeedsLogin(!!login);
+    setLoginUrl(login?.loginUrl ?? '');
+    setUsername('');
+    setPassword('');
     setFlowText(flowToText(steps));
     setFlowOpen(steps.length > 0);
     setView('evaluar');
@@ -119,7 +134,7 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
   const renderResult = (r: StoredReport) =>
     isJourney(r)
       ? <JourneyView key={r.id} journey={r} api={api} onReevaluate={(j) => prefill(j.url, j.flow)} />
-      : <ReportView key={r.id} report={r} api={api} onReevaluate={(p) => prefill(p.url, p.flow)} />;
+      : <ReportView key={r.id} report={r} api={api} onReevaluate={(p) => prefill(p.url, p.flow, p.login)} />;
 
   const goTo = (v: View) => {
     setView(v);
@@ -167,7 +182,7 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
                     aria-describedby="ua-url-help"
                     disabled={running}
                   />
-                  <button type="submit" className="ua-btn ua-btn-primary" disabled={running || !url.trim() || flow.errors.length > 0}>
+                  <button type="submit" className="ua-btn ua-btn-primary" disabled={running || !url.trim() || flow.errors.length > 0 || loginIncomplete}>
                     {running ? 'Evaluando…' : 'Evaluar'}
                   </button>
                 </div>
@@ -176,6 +191,34 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
                     ? `Se evaluarán ${flow.pages} páginas del recorrido.`
                     : <>Pegue la dirección de una página pública. <button type="button" className="ua-link" onClick={() => applyExample('single')} disabled={running}>Probar con un ejemplo</button></>}
                 </p>
+
+                <label className="ua-check">
+                  <input type="checkbox" checked={needsLogin} onChange={(e) => setNeedsLogin(e.target.checked)} disabled={running} />
+                  <Icon name="lock" size={15} /> La página requiere iniciar sesión
+                </label>
+                {needsLogin && (
+                  <fieldset className="ua-login" disabled={running}>
+                    <legend className="ua-sr-only">Datos para iniciar sesión</legend>
+                    <div className="ua-login-grid">
+                      <label>
+                        Usuario o correo
+                        <input className="ua-input" type="text" name="ua-login-user" autoComplete="off" value={username} onChange={(e) => setUsername(e.target.value)} required />
+                      </label>
+                      <label>
+                        Contraseña
+                        <input className="ua-input" type="password" name="ua-login-pass" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+                      </label>
+                      <label className="ua-login-wide">
+                        URL de inicio de sesión <span className="ua-muted">(opcional, si el login está en otra página)</span>
+                        <input className="ua-input" type="url" inputMode="url" placeholder="https://www.ejemplo.com/login" value={loginUrl} onChange={(e) => setLoginUrl(e.target.value)} />
+                      </label>
+                    </div>
+                    <p className="ua-help">
+                      Se usan una sola vez para entrar a la página y no se guardan en ningún lado. Las capturas de la sesión sí se envían a la IA:
+                      use una cuenta de prueba.
+                    </p>
+                  </fieldset>
+                )}
 
                 <details className="ua-flow" open={flowOpen} onToggle={(e) => setFlowOpen((e.target as HTMLDetailsElement).open)}>
                   <summary>

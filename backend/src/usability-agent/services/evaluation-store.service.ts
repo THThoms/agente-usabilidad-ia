@@ -13,6 +13,8 @@ export interface StoredEvaluation {
   /** Una pantalla por imagen, en alta resolución (vacío en informes anteriores). */
   desktopSections?: Buffer[];
   mobileSections?: Buffer[];
+  /** Imagen del rediseño generada por IA (si existe). */
+  redesign?: Buffer | null;
 }
 
 export interface EvaluationSummary {
@@ -130,10 +132,10 @@ export class EvaluationStoreService implements OnModuleDestroy {
       const files = await Promise.all(Array.from({ length: count }, (_, i) => fs.readFile(this.sectionPath(id, d, i + 1)).catch(() => null)));
       return files.filter((b) => !!b) as Buffer[];
     };
-    const [desktopScreenshot, mobileScreenshot, desktopSections, mobileSections] = await Promise.all([
-      read('desktop'), read('mobile'), sections('desktop'), sections('mobile'),
+    const [desktopScreenshot, mobileScreenshot, desktopSections, mobileSections, redesign] = await Promise.all([
+      read('desktop'), read('mobile'), sections('desktop'), sections('mobile'), report.redesign ? this.redesign(id) : null,
     ]);
-    return { report, desktopScreenshot, mobileScreenshot, desktopSections, mobileSections };
+    return { report, desktopScreenshot, mobileScreenshot, desktopSections, mobileSections, redesign };
   }
 
   /** Páginas de un recorrido, en orden, con sus capturas. */
@@ -143,6 +145,21 @@ export class EvaluationStoreService implements OnModuleDestroy {
       .all(journeyId) as { id: string }[];
     const pages = await Promise.all(rows.map((r) => this.get(r.id)));
     return pages.filter((p): p is StoredEvaluation => !!p);
+  }
+
+  private redesignPath(id: string) {
+    return path.join(this.shotsDir, `${id}-redesign.jpg`);
+  }
+
+  /** Guarda la imagen del rediseño y actualiza el informe con sus datos. */
+  async saveRedesign(report: EvaluationReport, image: Buffer): Promise<void> {
+    await fs.writeFile(this.redesignPath(report.id), image);
+    this.db.prepare('UPDATE evaluations SET report = ? WHERE id = ?').run(JSON.stringify(report), report.id);
+  }
+
+  async redesign(id: string): Promise<Buffer | null> {
+    const p = this.redesignPath(id);
+    return existsSync(p) ? fs.readFile(p) : null;
   }
 
   /** Captura completa, o la sección n (desde 1) si se indica. */

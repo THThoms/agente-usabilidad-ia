@@ -33,7 +33,8 @@ export class UsabilityAgentController {
   @UseGuards(ThrottlerGuard)
   @UsePipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
   evaluate(@Body() dto: EvaluateUrlDto) {
-    return this.agent.start(dto.url, dto.steps ?? []);
+    // Las credenciales (si las hay) solo se usan para iniciar sesión en esta evaluación; no se guardan
+    return this.agent.start(dto.url, dto.steps ?? [], dto.credentials);
   }
 
   @Get('evaluations')
@@ -72,7 +73,7 @@ export class UsabilityAgentController {
       sendFile(res, await this.excel.buildJourney(data.journey, data.pages), type, fileName(data.journey, 'xlsx', 'Recorrido'));
     } else {
       const { report, desktopScreenshot, mobileScreenshot } = data.page;
-      sendFile(res, await this.excel.build(report, desktopScreenshot, mobileScreenshot, { desktop: data.page.desktopSections, mobile: data.page.mobileSections }), type, fileName(report, 'xlsx'));
+      sendFile(res, await this.excel.build(report, desktopScreenshot, mobileScreenshot, { desktop: data.page.desktopSections, mobile: data.page.mobileSections, redesign: data.page.redesign }), type, fileName(report, 'xlsx'));
     }
   }
 
@@ -86,6 +87,22 @@ export class UsabilityAgentController {
       const { report, desktopScreenshot, mobileScreenshot } = data.page;
       sendFile(res, await this.pdf.build(data.page), 'application/pdf', fileName(report, 'pdf'));
     }
+  }
+
+  /** Imagen de la página con las mejoras aplicadas (generada por IA). */
+  @Get('evaluations/:id/redesign')
+  async redesignImage(@Param('id', ParseUUIDPipe) id: string, @Res() res: Response) {
+    const img = await this.agent.redesignImage(id);
+    if (!img) throw new NotFoundException('Esta evaluación todavía no tiene imagen del rediseño.');
+    res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-cache' });
+    res.end(img);
+  }
+
+  /** Genera (o vuelve a generar) la imagen del rediseño. Tarda 1-3 minutos. */
+  @Post('evaluations/:id/redesign')
+  @UseGuards(ThrottlerGuard)
+  redesign(@Param('id', ParseUUIDPipe) id: string) {
+    return this.agent.regenerateRedesign(id);
   }
 
   @Get('evaluations/:id/screenshot/:device')

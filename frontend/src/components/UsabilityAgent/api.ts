@@ -1,4 +1,4 @@
-import type { EvaluationSummary, FlowStep, JobState, Report, StoredReport } from './types';
+import type { EvaluationSummary, FlowStep, JobState, LoginCredentials, Report, StoredReport } from './types';
 
 /** Cliente del backend del agente. */
 export function createApi(apiBaseUrl: string) {
@@ -18,12 +18,19 @@ export function createApi(apiBaseUrl: string) {
     screenshotUrl: (id: string, device: 'desktop' | 'mobile', section?: number) =>
       `${base}/${id}/screenshot/${device}${section ? `/${section}` : ''}`,
 
-    start: (url: string, steps: FlowStep[]) =>
+    /** Las credenciales viajan solo en esta solicitud; el backend no las guarda. */
+    start: (url: string, steps: FlowStep[], credentials?: LoginCredentials) =>
       fetch(base, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(steps.length ? { url, steps } : { url }),
+        body: JSON.stringify({ url, ...(steps.length ? { steps } : {}), ...(credentials ? { credentials } : {}) }),
       }).then((r) => json<JobState>(r)),
+
+    /** Imagen del rediseño; `version` evita que el navegador muestre una anterior guardada en caché. */
+    redesignUrl: (id: string, version?: string) => `${base}/${id}/redesign${version ? `?v=${encodeURIComponent(version)}` : ''}`,
+
+    /** Genera (o vuelve a generar) la imagen del rediseño. Tarda 1-3 minutos. */
+    generateRedesign: (id: string) => fetch(`${base}/${id}/redesign`, { method: 'POST' }).then((r) => json<Report>(r)),
 
     report: (id: string) => fetch(`${base}/${id}`).then((r) => json<StoredReport>(r)),
 

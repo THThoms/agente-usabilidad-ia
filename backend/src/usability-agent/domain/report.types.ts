@@ -197,6 +197,10 @@ export interface EvaluationReport {
   backlog: SuggestedUserStory[];
   /** Plan de mejora priorizado (informes anteriores no lo tienen). */
   recommendations?: ImprovementRecommendation[];
+  /** Imagen de la página con las mejoras aplicadas, generada por IA (si se generó). */
+  redesign?: { model: string; createdAt: string };
+  /** La página se evaluó después de iniciar sesión (las credenciales no se guardan). */
+  login?: { used: true; loginUrl?: string };
   scores: {
     nielsen: number | null;
     gestalt: number | null;

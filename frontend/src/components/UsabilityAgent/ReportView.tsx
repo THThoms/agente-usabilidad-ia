@@ -4,6 +4,7 @@ import {
   IMPACT_ES, resultClass, vitalClass, type CriterionEvaluation, type PerformanceMetrics, type Report,
 } from './types';
 import Recommendations from './Recommendations';
+import Redesign from './Redesign';
 import ScreenshotGallery from './ScreenshotGallery';
 import { Alert, formatDate, Icon, ScoreRing, SectionScores, Warnings, type IconName } from './ui';
 
@@ -55,6 +56,7 @@ export default function ReportView({ report, api, onReevaluate, onBack, backLabe
               <span>Modelo: {report.aiUsed ? report.model : 'sin IA'}</span>
               {report.consistency.runs > 1 && <span>{report.consistency.runs} corridas · {report.consistency.agreementPct ?? '—'} % de coincidencia</span>}
               <span>Carga {(report.loadTimeMs / 1000).toFixed(1)} s</span>
+              {report.login && <span><Icon name="lock" size={13} /> Con sesión iniciada</span>}
               {report.flow.length > 0 && !report.journey && <span><Icon name="code" size={13} /> Flujo de {report.flow.length} pasos</span>}
             </div>
             <ExportActions id={report.id} api={api}>
@@ -98,6 +100,7 @@ export default function ReportView({ report, api, onReevaluate, onBack, backLabe
           {tab === 'mejoras' && (
             <>
               <p className="ua-muted" style={{ marginTop: 0 }}>Ordenadas por impacto y esfuerzo: empiece por las marcadas como «Mejora rápida».</p>
+              <Redesign report={report} api={api} />
               <Recommendations items={report.recommendations} />
             </>
           )}
