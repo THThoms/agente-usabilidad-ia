@@ -47,6 +47,15 @@ interface Job {
   /** Para el informe: solo se anota que se inició sesión (y en qué URL), nunca el usuario ni la contraseña. */
   loginUsed?: boolean;
   loginUrl?: string;
+  /** El usuario pidió detenerla: se corta en el siguiente punto de avance. */
+  cancelled?: boolean;
+}
+
+/** Se lanza en el siguiente punto de avance después de que el usuario detiene la evaluación. */
+class EvaluationCancelled extends Error {
+  constructor() {
+    super('Evaluación detenida por el usuario.');
+  }
 }
 
 /** Tramo de la barra de progreso: convierte una fracción 0-1 en porcentaje. */
@@ -89,7 +98,7 @@ export class UsabilityAgentService {
     const id = randomUUID();
     const state = new BehaviorSubject<JobState>({
       id, url, kind: evaluates > 0 || credentials ? 'journey' : 'page', pagesTotal,
-      status: 'queued', progress: 0, step: 'En cola…', queuePosition: null, error: null, createdAt: new Date().toISOString(),
+      status: 'queued', progress: 0, step: 'En cola…', queuePosition: null, error: null, createdAt: new Date().toISOString(), startedAt: null,
     });
     const job: Job = { state, url, steps, credentials: credentials ? { ...credentials } : undefined };
     this.jobs.set(id, job);
@@ -117,13 +126,24 @@ export class UsabilityAgentService {
   }
 
   private async runJob(id: string, job: Job) {
-    const progress: ProgressFn = (p, step) => this.emit(job, { status: 'running', progress: p, step, queuePosition: null });
+    const progress: ProgressFn = (p, step) => {
+      if (job.cancelled) throw new EvaluationCancelled();
+      this.emit(job, { status: 'running', progress: p, step, queuePosition: null });
+    };
     try {
+      this.emit(job, { startedAt: new Date().toISOString() });
       progress(3, 'Iniciando…');
       if (job.state.value.kind === 'journey') await this.evaluateJourney(id, job, progress);
       else await this.evaluatePage(id, job, progress);
       this.emit(job, { status: 'done', progress: 100, step: 'Evaluación terminada.' });
     } catch (e: any) {
+      if (job.cancelled) {
+        // No se guarda nada a medias: se borran las páginas ya guardadas de un recorrido o el informe recién guardado
+        await this.store.delete(id).catch(() => undefined);
+        this.logger.log(`Evaluación ${id} detenida por el usuario.`);
+        this.emit(job, { status: 'cancelled', step: 'Evaluación detenida.', error: null });
+        return;
+      }
       const message = e?.response?.message ?? e?.message ?? 'No se pudo completar la evaluación.';
       this.logger.error(`Evaluación ${id} falló: ${message}`);
       this.emit(job, { status: 'error', step: 'Error', error: Array.isArray(message) ? message.join(' ') : String(message) });
@@ -139,6 +159,27 @@ export class UsabilityAgentService {
         this.running--;
       }
     }
+  }
+
+  /** Detiene una evaluación: si espera en la cola sale de ella; si está corriendo se corta en el siguiente paso. */
+  cancel(id: string): JobState {
+    const job = this.jobs.get(id);
+    if (!job) throw new NotFoundException('La evaluación ya terminó o no existe.');
+    const st = job.state.value.status;
+    if (st === 'done' || st === 'error' || st === 'cancelled') return job.state.value;
+    job.credentials = undefined;
+    const queued = this.waiting.findIndex((w) => w.id === id);
+    if (queued >= 0) {
+      this.waiting.splice(queued, 1);
+      this.emit(job, { status: 'cancelled', step: 'Evaluación detenida.', queuePosition: null });
+      job.state.complete();
+      setTimeout(() => this.jobs.delete(id), JOB_TTL_MS).unref();
+      this.updateQueuePositions();
+    } else {
+      job.cancelled = true;
+      this.emit(job, { step: 'Deteniendo la evaluación…' });
+    }
+    return job.state.value;
   }
 
   status(id: string): JobState {
@@ -602,7 +643,7 @@ function maskFlow(steps: FlowStep[]): FlowStep[] {
 function doneState(r: StoredReport): JobState {
   return {
     id: r.id, url: r.url, kind: r.kind === 'journey' ? 'journey' : 'page', pagesTotal: r.kind === 'journey' ? r.pages.length : 1,
-    status: 'done', progress: 100, step: 'Evaluación terminada.', queuePosition: null, error: null, createdAt: r.createdAt,
+    status: 'done', progress: 100, step: 'Evaluación terminada.', queuePosition: null, error: null, createdAt: r.createdAt, startedAt: null,
   };
 }
 

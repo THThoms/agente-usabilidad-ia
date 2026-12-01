@@ -256,7 +256,7 @@ export function isJourney(r: StoredReport): r is JourneyReport {
   return r.kind === 'journey';
 }
 
-export type JobStatus = 'queued' | 'running' | 'done' | 'error';
+export type JobStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled';
 
 /** Estado de una evaluación en curso; se envía al frontend por SSE. */
 export interface JobState {
@@ -272,4 +272,6 @@ export interface JobState {
   queuePosition: number | null;
   error: string | null;
   createdAt: string;
+  /** Cuándo empezó a ejecutarse (null mientras espera en la cola). Sirve para estimar el tiempo restante. */
+  startedAt: string | null;
 }

@@ -32,6 +32,12 @@ export function createApi(apiBaseUrl: string) {
     /** Genera (o vuelve a generar) la imagen del rediseño. Tarda 1-3 minutos. */
     generateRedesign: (id: string) => fetch(`${base}/${id}/redesign`, { method: 'POST' }).then((r) => json<Report>(r)),
 
+    /** Estado actual de una evaluación (sirve para retomarla después de recargar la página). */
+    status: (id: string) => fetch(`${base}/${id}/status`).then((r) => json<JobState>(r)),
+
+    /** Detiene una evaluación en cola o en curso. */
+    cancel: (id: string) => fetch(`${base}/${id}/cancel`, { method: 'POST' }).then((r) => json<JobState>(r)),
+
     report: (id: string) => fetch(`${base}/${id}`).then((r) => json<StoredReport>(r)),
 
     /** Informe de una página (p. ej. una página de un recorrido). */
@@ -51,7 +57,7 @@ export function createApi(apiBaseUrl: string) {
     watch(id: string, onState: (s: JobState) => void): () => void {
       let stopped = false;
       let timer: number | undefined;
-      const finished = (s: JobState) => s.status === 'done' || s.status === 'error';
+      const finished = (s: JobState) => s.status === 'done' || s.status === 'error' || s.status === 'cancelled';
 
       const poll = async () => {
         if (stopped) return;

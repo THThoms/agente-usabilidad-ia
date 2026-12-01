@@ -55,7 +55,9 @@ export default function Redesign({ report, api }: { report: Report; api: Api }) 
       {busy && (
         <div className="ua-redesign-busy" role="status">
           <div className="ua-progress-bar ua-indeterminate" aria-hidden="true"><div /></div>
-          <span className="ua-muted">Dibujando la propuesta… {formatDuration(elapsed)} (suele tardar entre 20 s y 1 min)</span>
+          <span className="ua-muted">
+            Dibujando la propuesta… {elapsed < 40 ? <>tiempo restante aprox.: <b>{formatDuration(40 - elapsed)}</b></> : 'terminando, unos segundos más'}
+          </span>
         </div>
       )}
       {error && <Alert kind="error">{error}</Alert>}

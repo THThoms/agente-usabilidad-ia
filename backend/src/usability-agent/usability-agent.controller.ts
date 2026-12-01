@@ -53,6 +53,13 @@ export class UsabilityAgentController {
     await this.agent.delete(id);
   }
 
+  /** Detiene una evaluación en cola o en curso. No se guarda nada de lo avanzado. */
+  @Post('evaluations/:id/cancel')
+  @HttpCode(202)
+  cancel(@Param('id', ParseUUIDPipe) id: string) {
+    return this.agent.cancel(id);
+  }
+
   @Get('evaluations/:id/status')
   status(@Param('id', ParseUUIDPipe) id: string) {
     return this.agent.status(id);

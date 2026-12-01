@@ -175,12 +175,14 @@ export interface JobState {
   url: string;
   kind: 'page' | 'journey';
   pagesTotal: number;
-  status: 'queued' | 'running' | 'done' | 'error';
+  status: 'queued' | 'running' | 'done' | 'error' | 'cancelled';
   progress: number;
   step: string;
   queuePosition: number | null;
   error: string | null;
   createdAt: string;
+  /** Cuándo empezó a ejecutarse en el servidor (null en cola). */
+  startedAt?: string | null;
 }
 
 export const SECTIONS: { key: keyof Omit<Scores, 'overall' | 'level'>; label: string }[] = [

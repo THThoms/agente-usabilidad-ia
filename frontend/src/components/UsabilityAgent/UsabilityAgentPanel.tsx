@@ -47,7 +47,6 @@ export function estimateRemaining(job: Pick<JobState, 'kind' | 'pagesTotal' | 'p
 /** Cronómetro de la evaluación en curso: transcurrido y restante estimado (sin saltos bruscos hacia arriba). */
 function useEta(job: JobState | null) {
   const [now, setNow] = useState(() => Date.now());
-  const since = useRef<number | null>(null);
   const shown = useRef<number | null>(null);
   const active = job?.status === 'running';
   useEffect(() => {
@@ -56,18 +55,36 @@ function useEta(job: JobState | null) {
     return () => window.clearInterval(t);
   }, [active]);
   if (!job || job.status !== 'running') {
-    since.current = null;
     shown.current = null;
     return null;
   }
-  since.current ??= Date.now();
-  const elapsed = (now - since.current) / 1000;
+  // Se mide desde que el servidor empezó la evaluación: recargar la página no reinicia la cuenta
+  const started = job.startedAt ? Date.parse(job.startedAt) : now;
+  const elapsed = Math.max(0, (now - started) / 1000);
   let remaining = estimateRemaining(job, elapsed);
   // Evita que el número suba y baje: solo sube si la diferencia es grande
   if (shown.current !== null && remaining > shown.current && remaining < shown.current + 20) remaining = shown.current;
   shown.current = remaining;
-  return { elapsed, remaining };
+  return { remaining };
 }
+
+/** Evaluación en curso guardada en el navegador para retomarla si se recarga la página. */
+const JOB_KEY = 'ua-evaluacion-en-curso';
+const saveJobId = (id: string | null) => {
+  try {
+    if (id) localStorage.setItem(JOB_KEY, id);
+    else localStorage.removeItem(JOB_KEY);
+  } catch {
+    /* almacenamiento no disponible: solo se pierde la reconexión automática */
+  }
+};
+const loadJobId = () => {
+  try {
+    return localStorage.getItem(JOB_KEY);
+  } catch {
+    return null;
+  }
+};
 
 export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
   const api = useMemo(() => createApi(apiBaseUrl), [apiBaseUrl]);
@@ -84,6 +101,8 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
   const [password, setPassword] = useState('');
   const [job, setJob] = useState<JobState | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [stopping, setStopping] = useState(false);
   const [result, setResult] = useState<StoredReport | null>(null);
   const stopWatching = useRef<() => void>(() => undefined);
   const urlInput = useRef<HTMLInputElement>(null);
@@ -101,10 +120,64 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
 
   useEffect(() => () => stopWatching.current(), []);
 
+  /** Sigue el progreso de una evaluación hasta que termina, falla o se detiene. */
+  function follow(id: string) {
+    saveJobId(id);
+    stopWatching.current();
+    stopWatching.current = api.watch(id, async (s) => {
+      setJob(s);
+      if (s.status === 'error') {
+        saveJobId(null);
+        setError(s.error || 'No se pudo completar la evaluación.');
+      }
+      if (s.status === 'cancelled') {
+        saveJobId(null);
+        setNotice('La evaluación se detuvo. No se guardó nada de lo avanzado.');
+      }
+      if (s.status === 'done') {
+        saveJobId(null);
+        try {
+          setResult(await api.report(s.id));
+          setRefreshKey((k) => k + 1);
+        } catch (err: any) {
+          setError(err.message);
+        }
+      }
+    });
+  }
+
+  // Al recargar la página se retoma la evaluación que estaba en curso (sigue corriendo en el servidor)
+  useEffect(() => {
+    const id = loadJobId();
+    if (!id) return;
+    api.status(id)
+      .then((s) => {
+        setJob(s);
+        setView('evaluar');
+        if (s.status === 'queued' || s.status === 'running' || s.status === 'done') follow(id);
+        else saveJobId(null);
+      })
+      .catch(() => saveJobId(null));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function stop() {
+    if (!job || !window.confirm('¿Detener la evaluación? Se perderá lo avanzado.')) return;
+    setStopping(true);
+    try {
+      setJob(await api.cancel(job.id));
+    } catch (err: any) {
+      setError(err.message);
+    } finally {
+      setStopping(false);
+    }
+  }
+
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
     if (flow.errors.length || loginIncomplete) return;
     setError(null);
+    setNotice(null);
     setResult(null);
     const credentials: LoginCredentials | undefined = needsLogin
       ? { username: username.trim(), password, ...(loginUrl.trim() ? { loginUrl: loginUrl.trim() } : {}) }
@@ -113,19 +186,7 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
     try {
       const started = await api.start(url.trim(), flow.steps, credentials);
       setJob(started);
-      stopWatching.current();
-      stopWatching.current = api.watch(started.id, async (s) => {
-        setJob(s);
-        if (s.status === 'error') setError(s.error || 'No se pudo completar la evaluación.');
-        if (s.status === 'done') {
-          try {
-            setResult(await api.report(s.id));
-            setRefreshKey((k) => k + 1);
-          } catch (err: any) {
-            setError(err.message);
-          }
-        }
-      });
+      follow(started.id);
     } catch (err: any) {
       setError(err.message || 'No se pudo iniciar la evaluación.');
     }
@@ -310,16 +371,16 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
                   <div className="ua-progress-bar" role="progressbar" aria-label="Progreso" aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress}>
                     <div style={{ width: `${job.progress}%` }} />
                   </div>
-                  <p className="ua-eta">
-                    {eta ? (
-                      <>
-                        <span>Tiempo transcurrido: <b>{formatDuration(eta.elapsed)}</b></span>
-                        <span>{job.progress >= 97 ? 'Terminando…' : <>Faltan aprox. <b>{formatDuration(eta.remaining)}</b></>}</span>
-                      </>
-                    ) : (
-                      <span>{job.queuePosition ? `Esperando turno (posición ${job.queuePosition})…` : 'Preparando…'}</span>
-                    )}
-                  </p>
+                  <div className="ua-eta">
+                    <span>
+                      {eta
+                        ? job.progress >= 97 ? 'Terminando…' : <>Tiempo restante aprox.: <b>{formatDuration(eta.remaining)}</b></>
+                        : job.queuePosition ? `Esperando turno (posición ${job.queuePosition})…` : 'Preparando…'}
+                    </span>
+                    <button type="button" className="ua-btn ua-btn-ghost ua-btn-small" onClick={stop} disabled={stopping || job.step.startsWith('Deteniendo')}>
+                      <Icon name="x" size={14} /> {stopping || job.step.startsWith('Deteniendo') ? 'Deteniendo…' : 'Detener'}
+                    </button>
+                  </div>
                   <ol className="ua-stepper">
                     {phases(job).map((p, i) => (
                       <li key={p.label} className={p.state}>
@@ -331,6 +392,7 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
                 </section>
               )}
               {error && <Alert kind="error">{error}</Alert>}
+              {notice && !running && <Alert kind="warn">{notice}</Alert>}
               {result && !running && renderResult(result)}
             </div>
           </div>

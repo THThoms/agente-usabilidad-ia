@@ -414,7 +414,7 @@
 .ua-redesign-fig figcaption { margin-top: 6px; font-size: .84rem; }
 
 /* ------------------------------------------------- Tiempo estimado */
-.ua-eta { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 8px 0 0; font-size: .88rem; color: var(--ua-muted); }
+.ua-eta { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 8px 0 0; font-size: .88rem; color: var(--ua-muted); }
 .ua-eta b { color: var(--ua-text); font-variant-numeric: tabular-nums; }
 .ua-redesign-busy { display: grid; gap: 6px; margin-top: 12px; }
 .ua-indeterminate { position: relative; overflow: hidden; }
