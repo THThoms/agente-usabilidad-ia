@@ -1,0 +1,467 @@
+\documentclass[10pt,letterpaper]{article}
+% Informe técnico del Agente IA de evaluación de usabilidad. Compilación: pdfLaTeX + BibTeX.
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-nodecimaldot,es-noshorthands]{babel}
+\usepackage[letterpaper,top=3.2cm,bottom=2.2cm,left=2.5cm,right=2.5cm,headheight=62pt,headsep=0.45cm]{geometry}
+\usepackage{lmodern,microtype}
+\usepackage{graphicx,amssymb,amsmath,array,booktabs,tabularx,longtable,enumitem}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,fit}
+\usepackage{fancyhdr,lastpage}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[colorlinks=true,urlcolor=blue!55!black,linkcolor=black,citecolor=black]{hyperref}
+\usepackage{xurl}
+\addto\captionsspanish{\renewcommand{\tablename}{Tabla}\renewcommand{\listtablename}{Índice de tablas}}
+
+\definecolor{azuluta}{RGB}{23,64,108}
+\definecolor{grislinea}{RGB}{224,229,234}
+\definecolor{verdeok}{RGB}{22,163,74}
+\definecolor{codegris}{rgb}{0.96,0.96,0.96}
+\definecolor{codeverde}{rgb}{0,0.5,0}
+\definecolor{codemorado}{rgb}{0.5,0,0.33}
+\definecolor{codeazul}{rgb}{0.1,0.1,0.6}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.15}
+\setlist[itemize]{leftmargin=*,itemsep=1pt,topsep=2pt}
+\setlist[enumerate]{leftmargin=*,itemsep=1pt,topsep=2pt}
+\setcounter{secnumdepth}{3}
+
+\lstdefinestyle{estilocodigo}{
+    backgroundcolor=\color{codegris}, commentstyle=\color{codeverde}\itshape,
+    keywordstyle=\color{codeazul}\bfseries, stringstyle=\color{codemorado},
+    basicstyle=\ttfamily\scriptsize, breaklines=true, captionpos=b, keepspaces=true,
+    numbers=left, numbersep=6pt, numberstyle=\tiny\color{gray}, showstringspaces=false,
+    tabsize=2, frame=single, rulecolor=\color{gray}, extendedchars=true, inputencoding=utf8,
+    morekeywords={const,let,async,await,function,return,if,else,for,of,new,throw,export,interface,type},
+    literate=
+      {á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1
+      {Á}{{\'A}}1 {É}{{\'E}}1 {Í}{{\'I}}1 {Ó}{{\'O}}1 {Ú}{{\'U}}1
+      {ñ}{{\~n}}1 {Ñ}{{\~N}}1 {¿}{{?`}}1 {¡}{{!`}}1 {→}{{$\rightarrow$}}1 {«}{{\guillemotleft}}1 {»}{{\guillemotright}}1
+}
+\lstset{style=estilocodigo}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[C]{%
+  \begin{minipage}[c]{1.5cm}\centering
+    \IfFileExists{imagenes/uta.png}{\includegraphics[width=1.35cm,height=1.35cm,keepaspectratio]{imagenes/uta.png}}{\small UTA}
+  \end{minipage}\hfill
+  \begin{minipage}[c]{11cm}\centering
+    \textbf{\small UNIVERSIDAD TÉCNICA DE AMBATO}\\[-1pt]
+    {\scriptsize FACULTAD DE INGENIERÍA EN SISTEMAS, ELECTRÓNICA E INDUSTRIAL}\\[-1pt]
+    {\scriptsize CARRERA DE SOFTWARE --- AGOSTO--DICIEMBRE 2026}
+  \end{minipage}\hfill
+  \begin{minipage}[c]{1.5cm}\centering
+    \IfFileExists{imagenes/fisei.png}{\includegraphics[width=1.35cm,height=1.35cm,keepaspectratio]{imagenes/fisei.png}}{\small FISEI}
+  \end{minipage}%
+}
+\fancyfoot[C]{\footnotesize \thepage\ de \pageref{LastPage}}
+\renewcommand{\headrulewidth}{0.35pt}
+
+% \captura[ancho]{archivo}{pie}{etiqueta}
+\newcommand{\captura}[4][1]{%
+\begin{figure}[H]
+  \centering
+  \IfFileExists{capturas/#2}{\includegraphics[width=#1\linewidth,height=0.42\textheight,keepaspectratio]{capturas/#2}}{%
+    \fcolorbox{grislinea}{white}{\parbox[c][3cm][c]{0.8\linewidth}{\centering\small Captura pendiente: \texttt{\detokenize{#2}}}}}
+  \caption{#3}
+  \label{#4}
+\end{figure}}
+
+\newcommand{\urlrepositorio}{Repositorio Git local del proyecto (rama \texttt{main}).}
+
+\begin{document}
+\begin{center}
+  {\Large\bfseries INFORME TÉCNICO DEL PROYECTO}\\[2pt]
+  {\normalsize\bfseries Agente de inteligencia artificial para la evaluación de usabilidad de páginas web}
+\end{center}
+\vspace{-4pt}
+
+\section{Portada}
+\begin{tabularx}{\linewidth}{@{}p{4cm}X@{}}
+\textbf{Tema:} & Agente de IA que evalúa la usabilidad de páginas web con heurísticas de Nielsen, leyes de la Gestalt, ISO 9241-210, WCAG 2.2 y Core Web Vitals, y propone un rediseño visual con las mejoras. \\
+\textbf{Asignatura:} & Interacción Humano / Computador \\
+\textbf{Docente:} & Ing. José Rubén Caiza Caizabuano, Mg. \\
+\textbf{Nivel y paralelo:} & Quinto -- B \\
+\textbf{Autor:} & Solís Salinas Mario Tomás \\
+\textbf{Periodo de desarrollo:} & 26 de septiembre al 1 de diciembre de 2026 \\
+\textbf{Código fuente:} & \urlrepositorio \\
+\end{tabularx}
+
+\section{Informe del proyecto}
+
+\subsection{Objetivos}
+
+\subsubsection{General}
+Desarrollar un agente de inteligencia artificial que evalúe de forma automática la usabilidad y la accesibilidad de una
+página web, combinando reglas verificables con un modelo de lenguaje multimodal, para entregar en pocos minutos un
+informe con evidencia, puntajes calculados de forma transparente, recomendaciones priorizadas y una propuesta visual de
+cómo se vería la página con esas mejoras.
+
+\subsubsection{Específicos}
+\begin{itemize}
+  \item Automatizar la inspección experta de una interfaz con los criterios trabajados en la asignatura: las diez heurísticas
+  de Nielsen, ocho leyes de la Gestalt, los principios de la norma ISO 9241-210 y la matriz de \emph{usability test} del curso.
+  \item Medir de forma objetiva la accesibilidad (WCAG 2.2 A/AA y navegación con teclado) y el rendimiento percibido
+  (Core Web Vitals), sin depender de la IA.
+  \item Garantizar que la nota final la calcule el sistema con reglas fijas y que cada hallazgo de la IA lleve evidencia y
+  ubicación, para que el resultado se pueda revisar y defender.
+  \item Generar recomendaciones de mejora priorizadas por impacto y esfuerzo, un backlog de historias de usuario y una
+  imagen ``antes / después'' de la página con las mejoras aplicadas.
+  \item Permitir la evaluación de aplicaciones con inicio de sesión sin almacenar credenciales, incluyendo la pantalla de
+  acceso y los paneles internos de la aplicación.
+\end{itemize}
+
+\subsection{Planteamiento del problema}
+Evaluar la usabilidad de una página a mano es lento y difícil de repetir. Una evaluación heurística bien hecha exige
+recorrer la interfaz criterio por criterio, anotar la evidencia, asignar una severidad y redactar recomendaciones; para una
+sola página esto puede tomar varias horas, y dos evaluadores distintos suelen llegar a conclusiones diferentes
+\cite{nielsen1990}. Además, una parte del trabajo es mecánica (contrastes, etiquetas de formularios, textos alternativos,
+orden del foco) y otra es interpretativa (jerarquía visual, agrupación, consistencia).
+
+La idea del proyecto fue separar esas dos partes: dejar lo mecánico a herramientas que dan siempre el mismo resultado y
+usar la IA solo donde hace falta ``mirar'' la interfaz, pero obligándola a responder con un formato fijo y a justificar cada
+afirmación. El resultado no reemplaza las pruebas con usuarios reales; es una inspección experta automatizada que permite
+detectar los problemas evidentes antes y con menos costo.
+
+\subsection{Marco teórico}
+
+\paragraph{Evaluación heurística.} Nielsen y Molich propusieron evaluar interfaces contrastándolas con un conjunto
+pequeño de principios reconocidos \cite{nielsen1990}. Las diez heurísticas de Nielsen (visibilidad del estado del
+sistema, relación con el mundo real, control y libertad, consistencia, prevención de errores, reconocer antes que recordar,
+flexibilidad, diseño minimalista, recuperación de errores y ayuda) se califican con una escala de severidad de 0 a 4
+\cite{nielsen1993,nngroup10}.
+
+\paragraph{Leyes de la Gestalt.} Describen cómo las personas agrupan y perciben los elementos visuales: proximidad,
+similitud, región común, continuidad, cierre, figura--fondo, simetría y pregnancia. En el diseño de interfaces explican por
+qué un formulario se entiende o no a primera vista \cite{johnson2020}.
+
+\paragraph{ISO 9241-210.} Define el diseño centrado en el usuario: comprender usuarios, tareas y entornos; involucrar a los
+usuarios; evaluar de forma continua; iterar; abordar toda la experiencia; y contar con equipos multidisciplinares
+\cite{iso9241210}. Varios de estos principios no se pueden verificar mirando una pantalla; el agente los marca como
+\emph{no verificables} e indica qué evidencia haría falta.
+
+\paragraph{WCAG 2.2 y Core Web Vitals.} Las Pautas de Accesibilidad para el Contenido Web establecen criterios
+comprobables en niveles A y AA \cite{wcag22}; axe-core automatiza una parte de esas comprobaciones \cite{axecore}. Los Core
+Web Vitals (LCP, CLS, FCP y TTFB) miden cuánto tarda en aparecer el contenido y qué tan estable es la página
+\cite{webvitals}.
+
+\paragraph{Modelos multimodales y salida estructurada.} Los modelos de lenguaje actuales pueden recibir imágenes. Si además
+se les exige responder con un esquema JSON fijo y temperatura 0, su salida se puede validar y procesar como datos
+\cite{gemini}, lo que hace posible usarlos dentro de un sistema que debe ser auditable.
+
+\subsection{Equipos, materiales y recursos}
+\begin{itemize}
+  \item \textbf{Equipo:} computador con Windows 11 Pro, 8 GB de VRAM (RTX 5060) para el modelo local de respaldo.
+  \item \textbf{Backend:} Node.js 24, NestJS 11 \cite{nestjs}, Playwright con Chromium \cite{playwright}, axe-core 4.10,
+  ExcelJS y SQLite (módulo \texttt{node:sqlite}).
+  \item \textbf{Frontend:} React 19 con Vite 7 y TypeScript.
+  \item \textbf{Inteligencia artificial:} Google Gemini 3.5 Flash como proveedor principal \cite{gemini}; NVIDIA NIM con el
+  modelo multimodal Nemotron 3.5 Super VL como respaldo y como generador del rediseño \cite{nvidianim}; Qwen 3.5 9B con
+  visión servido por LM Studio como último respaldo, sin internet \cite{lmstudio}.
+  \item \textbf{Calidad y documentación:} Jest (106 pruebas unitarias), Git para el control de versiones y \LaTeX{} para este informe.
+\end{itemize}
+
+\subsection{Arquitectura de la solución}
+La figura~\ref{fig:arquitectura} resume el recorrido de una evaluación. El usuario escribe la URL en la interfaz web; el
+backend crea un trabajo en segundo plano, responde de inmediato y envía el progreso real por \emph{Server-Sent Events}.
+Un navegador real abre la página, la captura en escritorio y móvil y ejecuta las pruebas automáticas; después la IA analiza
+las capturas y el backend calcula los puntajes. Al final se genera la imagen del rediseño y se guarda todo en el historial.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  node distance=5mm and 8mm,
+  caja/.style={draw=azuluta, rounded corners=3pt, fill=azuluta!6, align=center, font=\footnotesize, minimum height=9mm, text width=5.8cm},
+  ia/.style={caja, draw=verdeok, fill=verdeok!7},
+  flecha/.style={-{Stealth[length=2.2mm]}, thick, draw=azuluta!80}]
+  \node[caja] (ui) {\textbf{Interfaz React}\\URL, flujo opcional, usuario y contraseña de un solo uso};
+  \node[caja, below=of ui] (api) {\textbf{API NestJS}\\cola de trabajos y progreso por SSE};
+  \node[caja, below=of api] (nav) {\textbf{Playwright + Chromium}\\(detrás de un proxy anti-SSRF)\\login, capturas, axe-core, teclado, Web Vitals};
+  \node[ia, below=of nav] (llm) {\textbf{IA multimodal}\\Gemini $\rightarrow$ NVIDIA $\rightarrow$ modelo local\\Nielsen, Gestalt, ISO, matriz, síntesis};
+  \node[caja, below=of llm] (score) {\textbf{Reglas de puntaje}\\el backend calcula la nota};
+  \node[ia, right=12mm of score] (red) {\textbf{Rediseño}\\la IA reescribe la pantalla en HTML; Chromium la dibuja};
+  \node[caja, below=of score] (out) {\textbf{SQLite + Excel + PDF}\\historial, comparación, informe};
+  \draw[flecha] (ui) -- (api);
+  \draw[flecha] (api) -- (nav);
+  \draw[flecha] (nav) -- (llm);
+  \draw[flecha] (llm) -- (score);
+  \draw[flecha] (score) -- (out);
+  \draw[flecha] (score) -- (red);
+  \draw[flecha] (red) |- (out);
+  \draw[flecha, dashed] (api.west) -- ++(-6mm,0) |- node[pos=0.25, left, font=\scriptsize, align=right]{progreso\\en vivo} (ui.west);
+\end{tikzpicture}
+\caption{Arquitectura y flujo de una evaluación.}
+\label{fig:arquitectura}
+\end{figure}
+
+\subsection{Actividades desarrolladas}
+Las actividades siguen el orden real del desarrollo; cada una corresponde a uno o más \emph{commits} del repositorio
+(Anexo~\ref{anx:commits}).
+
+\subsubsection{Actividad 1 --- Puesta en marcha y revisión del estado inicial (26 de septiembre)}
+Partí de un módulo con backend NestJS y frontend Vite que ya capturaba una página y consultaba a Gemini. Lo primero fue
+inicializarlo comprobando que los puertos no estuvieran ocupados por otros proyectos; por eso el backend usa el puerto 3100
+y el frontend el 5180, con \texttt{strictPort} para que Vite falle en lugar de cambiar de puerto sin avisar. Luego revisé el
+código y elaboré una lista de mejoras, separando las de seguridad, las de confiabilidad del resultado y las de experiencia
+de uso.
+
+\subsubsection{Actividad 2 --- Seguridad, puntajes por reglas y persistencia (26 de septiembre)}
+\paragraph{Protección SSRF.} Como el agente abre cualquier URL que escriba el usuario, podía usarse para ver la red
+interna del servidor. Implementé un proxy local por el que pasa todo el tráfico del navegador: resuelve el DNS, rechaza
+direcciones privadas (IPv4, IPv6, IPv4 mapeada, metadatos de nube) y se conecta a la IP ya validada; así también se
+bloquean las redirecciones y los recursos embebidos \cite{owaspssrf}.
+
+\paragraph{La IA no pone la nota.} La IA devuelve, por cada criterio, un resultado (\emph{Cumple}, \emph{Cumple
+parcialmente}, \emph{No cumple}, \emph{No verificable}), una severidad, la evidencia y la ubicación, siempre con un esquema
+JSON fijo. El backend valida esa respuesta y calcula los puntajes con la tabla~\ref{tab:pesos}.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lcl@{}}
+\toprule
+\textbf{Sección} & \textbf{Peso} & \textbf{Cómo se calcula} \\ \midrule
+Heurísticas de Nielsen (10) & 35\,\% & Promedio: Cumple 100, Parcial 50, No cumple 0 \\
+Accesibilidad & 25\,\% & 80\,\% axe-core + 20\,\% prueba de teclado \\
+Leyes de la Gestalt (8) & 20\,\% & Igual que Nielsen \\
+ISO 9241-210 & 10\,\% & Solo principios verificables desde la interfaz \\
+Matriz del curso (6 dimensiones) & 10\,\% & Escala 1--5 llevada a 0--100 \\ \bottomrule
+\end{tabular}
+\caption{Pesos del puntaje global. Niveles: $\ge 85$ Excelente, $\ge 70$ Bueno, $\ge 50$ Regular, $< 50$ Deficiente.}
+\label{tab:pesos}
+\end{table}
+
+\paragraph{Cola, historial y PDF.} La evaluación pasó a ejecutarse en segundo plano con un límite de evaluaciones
+simultáneas y una cola con tamaño máximo; el progreso se envía al navegador por SSE. Los informes se guardan en SQLite y
+las capturas como archivos, de modo que sobreviven a un reinicio. Además del Excel ya existente, agregué un informe PDF
+generado con el mismo Chromium, sin JavaScript ni red y escapando todo el texto que viene de la página o de la IA.
+
+\subsubsection{Actividad 3 --- Interfaz: informe, historial y comparación (26 de septiembre)}
+Construí la vista del informe con pestañas por marco (Resumen, Nielsen, Gestalt, ISO, Accesibilidad, Backlog y
+Capturas), el historial de evaluaciones y la comparación de dos evaluaciones, pensada para medir el antes y el después de
+un sprint. También un editor de flujos previos (\texttt{click}, \texttt{fill}, \texttt{press}, \texttt{wait}, \texttt{goto})
+para llegar a páginas internas.
+
+\subsubsection{Actividad 4 --- Recorridos y prueba de teclado (26 de septiembre)}
+Con el paso \texttt{evaluar} un mismo flujo puede evaluar varias páginas conservando la sesión del navegador; el informe
+del recorrido muestra el promedio, la página más débil y una síntesis general. Agregué una prueba de navegación con la
+tecla Tab que detecta elementos sin foco visible (WCAG 2.4.7), trampas de foco (2.1.2) y la ausencia del enlace para saltar
+al contenido (2.4.1). En la misma etapa rediseñé la estética del panel.
+
+\subsubsection{Actividad 5 --- IA de respaldo y sitios protegidos (27 de septiembre)}
+Gemini tiene cuota limitada, así que diseñé una cadena de respaldo: cada consulta que falla por cuota, error del servidor
+o falta de red pasa sola a un modelo local servido por LM Studio, y el informe indica qué modelo respondió. Elegí Qwen 3.5
+de 9B parámetros con visión porque cabe en 8 GB de VRAM.
+
+Durante las pruebas apareció un error en un sitio con \emph{Content-Security-Policy} estricta, que bloqueaba el script de
+axe-core; se resolvió desactivando la CSP solo en el navegador del agente. También se planteó la posibilidad de saltar las
+verificaciones anti-bots (por ejemplo, la pantalla ``Just a moment\ldots'' de Cloudflare). Decidí no hacerlo: el agente
+detecta esas pantallas, espera unos segundos por si se resuelven solas y, si no, se detiene con un mensaje claro. Además de
+ser lo correcto, evaluar esa pantalla produciría un informe falso.
+
+\subsubsection{Actividad 6 --- Capturas detalladas e interfaz más simple (29 de septiembre)}
+Las capturas de escritorio se mostraban como una imagen muy alta e ilegible. Ahora se guardan por secciones, una pantalla
+por imagen y al doble de resolución, mientras la IA recibe trozos a resolución normal para no gastar más tokens. También
+simplifiqué la interfaz: barra superior horizontal, un solo campo para la URL, las opciones avanzadas plegadas y sin el
+panel de evaluaciones recientes, que repetía el historial (figura~\ref{fig:form}).
+
+\captura[0.85]{01_formulario_login.png}{Formulario de nueva evaluación con la opción de inicio de sesión activada.}{fig:form}
+
+\subsubsection{Actividad 7 --- Recomendaciones y optimización del modelo local (1 de octubre)}
+El informe pasó a incluir un plan de mejora: cada recomendación indica el problema con evidencia, los pasos concretos, el
+área, el impacto y el esfuerzo; las de impacto medio o alto y poco esfuerzo se marcan como \emph{Mejora rápida}
+(figura~\ref{fig:recs}). Las recomendaciones aparecen también en una hoja del Excel y en el PDF.
+
+En la misma jornada optimicé el modelo local: detección automática de un modelo con visión (uno de los modelos instalados
+no podía ver imágenes y daba resultados sin sentido), contexto de 32\,768 tokens, una consulta a la vez, razonamiento
+interno desactivado y consultas divididas por marco para que cada una quepa en memoria. También se admitieron varias claves
+de Gemini que se usan en orden cuando una agota su cuota.
+
+\captura[0.9]{05_recomendaciones.png}{Recomendaciones priorizadas por impacto y esfuerzo.}{fig:recs}
+
+\subsubsection{Actividad 8 --- NVIDIA y la imagen del rediseño (1 de diciembre)}
+Incorporé NVIDIA NIM como segundo proveedor, de modo que el orden quedó Gemini $\rightarrow$ NVIDIA $\rightarrow$ modelo
+local. Para el modelo de NVIDIA fue necesario desactivar su modo de ``pensamiento'', porque consumía todos los tokens antes
+de responder.
+
+La parte más interesante fue la imagen ``así se vería con las mejoras''. Primero probé un generador de imágenes, pero ese
+servicio solo aceptaba imágenes de ejemplo y, en general, estos modelos deforman los textos. La solución fue otra: un
+modelo con visión mira la primera pantalla real y \textbf{escribe esa misma pantalla en HTML y CSS aplicando las
+recomendaciones}; Chromium la dibuja sin JavaScript ni acceso a la red y se guarda la captura. Cada cambio lleva una etiqueta
+verde ``Mejora N'' que corresponde a la recomendación N. Las primeras versiones repetían etiquetas o cambiaban más de la
+cuenta; ajusté las reglas del \emph{prompt} hasta que la maqueta conservó el diseño original y marcó cada mejora una sola
+vez (figura~\ref{fig:antesdespues}).
+
+\begin{lstlisting}[caption={Reglas principales del \emph{prompt} del rediseño (extracto).},label={lst:prompt}]
+1. Primero copia fielmente el diseño original (contenedores, tarjetas, fondos, márgenes).
+2. Aplica las mejoras que se puedan ver en la pantalla; ignora las que no se ven.
+3. Marca cada mejora aplicada UNA SOLA VEZ: etiqueta "Mejora N" pegada al elemento,
+   sin tapar su contenido, y un contorno verde de 2 px solo en ese elemento.
+4. Sin JavaScript, sin imágenes ni fuentes externas.
+\end{lstlisting}
+
+\begin{figure}[H]
+\centering
+\begin{minipage}[t]{0.49\linewidth}\centering
+  \includegraphics[width=\linewidth]{capturas/08_antes.jpg}\\[-2pt]{\scriptsize\textbf{Antes:} página real.}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.49\linewidth}\centering
+  \includegraphics[width=\linewidth]{capturas/09_despues.jpg}\\[-2pt]{\scriptsize\textbf{Después:} propuesta con la mejora 1 (recuperación de contraseña y soporte).}
+\end{minipage}
+\caption{Rediseño generado para la pantalla de acceso de una aplicación evaluada.}
+\label{fig:antesdespues}
+\end{figure}
+
+\subsubsection{Actividad 9 --- Evaluación con inicio de sesión y paneles internos (1 de diciembre)}
+Muchas aplicaciones muestran lo importante después de iniciar sesión. Agregué la opción ``La página requiere iniciar
+sesión'' con usuario, contraseña y, opcionalmente, la URL de la página de acceso. Las credenciales tienen un tratamiento
+especial:
+\begin{itemize}
+  \item Solo existen en memoria mientras se captura la página; se borran apenas termina, aun si hay un error.
+  \item No se guardan en la base de datos, el informe, el Excel, el PDF ni los registros. Después de cada prueba busqué la
+  contraseña en todos esos lugares y no apareció.
+  \item Si el sitio rechaza el acceso se hace un solo intento, para no bloquear la cuenta.
+\end{itemize}
+
+En la primera prueba con una aplicación real hecha en React el acceso fallaba: el agente solo esperaba unos segundos y el
+servidor, alojado en un servicio que ``duerme'' cuando no se usa, tardaba más en responder. Ahora el agente espera hasta 30
+segundos, escribe tecla por tecla si la aplicación no registra el texto y, si falla, informa el mensaje y el código que
+devolvió el sitio (por ejemplo ``credenciales rechazadas, 401'').
+
+Con credenciales, la evaluación se convierte en un recorrido: primero la pantalla de acceso tal como la ve el usuario,
+después la página principal con la sesión iniciada y, por último, hasta ocho paneles del menú de la aplicación. El agente los
+abre con un clic, como lo haría una persona, y nunca pulsa enlaces de ``Cerrar sesión'', ``Eliminar'', descargas ni sitios
+externos. En una aplicación de prueba con cuatro paneles y enlaces de cerrar sesión y eliminar cuenta, evaluó seis páginas,
+hizo un solo inicio de sesión y no tocó esos enlaces.
+
+\subsubsection{Actividad 10 --- Progreso con tiempo estimado y control de versiones (1 de diciembre)}
+Como una evaluación completa tarda unos minutos, la barra de progreso muestra ahora el porcentaje, las fases, el tiempo
+transcurrido y una estimación del tiempo restante que se ajusta a la velocidad real medida. Finalmente organicé el
+repositorio con un \emph{commit} por etapa y la fecha real en que se hizo cada una.
+
+\subsection{Resultados obtenidos}
+
+\paragraph{Funcionamiento.} El agente evalúa una página en unos 2 a 3 minutos con Gemini, incluida la imagen del rediseño
+(entre 20 segundos y 1 minuto). Las 106 pruebas unitarias del backend pasan, y el frontend y el backend compilan sin
+errores en cada etapa del historial de versiones que se verificó. La figura~\ref{fig:informe} muestra un informe real.
+
+\captura[0.95]{03_informe_resumen.png}{Informe de una evaluación: puntaje global, puntajes por sección, avisos y resumen ejecutivo.}{fig:informe}
+
+\paragraph{Evaluaciones realizadas.} La tabla~\ref{tab:resultados} resume algunas evaluaciones guardadas en el historial.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}llcccccl@{}}
+\toprule
+\textbf{Fecha} & \textbf{Sitio} & \textbf{Global} & \textbf{Nielsen} & \textbf{Gestalt} & \textbf{ISO} & \textbf{Acces.} & \textbf{Nivel} \\ \midrule
+29/09 & es.wikipedia.org (Usabilidad) & 90 & 80 & 100 & 100 & 94 & Excelente \\
+01/10 & example.com & 87 & 94 & 94 & 75 & 74 & Excelente \\
+01/12 & Aplicación de taller (login) & 75 & 56 & 94 & 50 & 97 & Bueno \\
+01/10 & virustotal.com & 74 & 70 & 100 & 75 & 60 & Bueno \\
+28/09 & mundodonghua.com & 68 & 50 & 88 & 75 & 72 & Regular \\
+27/09 & jkanime.net & 65 & 60 & 88 & 75 & 54 & Regular \\ \bottomrule
+\end{tabular}
+\caption{Resultados de evaluaciones reales del historial.}
+\label{tab:resultados}
+\end{table}
+
+Los resultados son coherentes con lo que se observa a simple vista: el artículo de Wikipedia, con estructura clara y buena
+accesibilidad, obtiene la nota más alta, mientras que los sitios con mucha publicidad y elementos sin etiquetar obtienen los
+puntajes más bajos en Nielsen y en accesibilidad. En la aplicación con inicio de sesión, el agente detectó con acierto que la
+pantalla de acceso no ofrecía recuperación de contraseña ni mensajes de carga, aunque su accesibilidad automática era muy
+buena.
+
+\paragraph{Variabilidad.} La misma página (example.com) obtuvo 77, 79 y 87 en días distintos. Parte de la diferencia se debe
+a cambios del propio agente entre esas fechas y parte a que un modelo de lenguaje no es totalmente determinista aun con
+temperatura 0. Por eso existe el modo de dos corridas, que marca como \emph{IA no concluyente} los criterios en que la IA no
+coincide consigo misma, y por eso el Excel es editable y recalcula la nota si el evaluador corrige un criterio.
+
+\captura[0.95]{07_accesibilidad.png}{Pestaña de accesibilidad: reglas WCAG y resultados de la prueba de teclado.}{fig:acces}
+
+\subsection{Limitaciones}
+\begin{itemize}
+  \item Es una inspección experta automatizada: no mide tiempos de tarea, errores reales ni satisfacción, por lo que
+  complementa y no reemplaza las pruebas con usuarios.
+  \item La IA puede equivocarse; la evidencia por criterio, la verificación de consistencia y el Excel editable existen para
+  detectarlo.
+  \item axe-core cubre solo una parte de WCAG; falta la revisión manual con lector de pantalla.
+  \item La imagen del rediseño es una maqueta aproximada de la primera pantalla, no un diseño final.
+  \item Los sitios con verificación anti-bots no se pueden evaluar, por decisión intencional.
+  \item En aplicaciones que guardan la sesión solo en memoria, la captura móvil puede no conservar la sesión.
+\end{itemize}
+
+\subsection{Habilidades blandas empleadas}
+\begin{itemize}
+  \item \textbf{Pensamiento crítico:} desconfiar de la salida de la IA y diseñar mecanismos para verificarla, en lugar de
+  aceptar sus calificaciones.
+  \item \textbf{Ética profesional:} no saltar protecciones anti-bots y tratar las credenciales de terceros con el mínimo
+  privilegio y sin almacenarlas.
+  \item \textbf{Resolución de problemas:} cambiar de estrategia cuando una idea no funcionó, como con el generador de
+  imágenes, reemplazado por el rediseño en HTML.
+  \item \textbf{Comunicación:} redactar mensajes de error y avisos comprensibles para personas que no son técnicas.
+\end{itemize}
+
+\subsection{Conclusiones}
+\begin{itemize}
+  \item Combinar reglas automáticas con un modelo multimodal permite obtener en minutos una evaluación de usabilidad
+  completa y argumentada, que a mano tomaría horas.
+  \item La confianza en el resultado no depende de que la IA ``acierte'', sino de cómo se la integra: salida con esquema fijo,
+  evidencia obligatoria, nota calculada por reglas y revisión humana posible en el Excel.
+  \item Pedir a la IA que reescriba la interfaz en HTML resultó mejor que generar una imagen: conserva los textos reales y
+  permite señalar con precisión cada mejora, lo que hace las recomendaciones mucho más fáciles de comunicar.
+  \item Tener varios proveedores de IA hace al sistema resistente a cortes y cuotas, siempre que el informe diga qué modelo
+  respondió, porque la calidad no es la misma.
+  \item La evaluación con inicio de sesión amplía mucho el alcance del agente, pero exige un cuidado especial: credenciales de
+  un solo uso, un único intento y una lista de acciones que nunca se ejecutan.
+\end{itemize}
+
+\subsection{Recomendaciones}
+\begin{itemize}
+  \item Validar el agente comparando sus resultados con los de evaluadores humanos sobre un mismo conjunto de páginas, para
+  medir su acuerdo de forma objetiva.
+  \item Usar siempre cuentas de prueba al evaluar páginas con inicio de sesión, porque las capturas se envían al proveedor
+  de IA.
+  \item Activar el modo de dos corridas (\texttt{USABILITY\_CONSISTENCY\_RUNS=2}) cuando el informe se vaya a presentar
+  formalmente, aunque consuma el doble de cuota.
+  \item Complementar el informe con una prueba breve con usuarios reales y con una revisión manual usando un lector de pantalla.
+\end{itemize}
+
+\subsection{Referencias}
+\vspace{-2.5em}
+\renewcommand{\refname}{}
+\bibliographystyle{ieeetr}
+\nocite{krug2014,cohn2004}
+\bibliography{referencias}
+
+\subsection{Anexos}
+
+\subsubsection{Historial de versiones}\label{anx:commits}
+\begin{longtable}{@{}p{2.6cm}p{12.2cm}@{}}
+\toprule
+\textbf{Fecha} & \textbf{Cambio} \\ \midrule
+\endhead
+26/09/2026 21:05 & Estado inicial: módulo del agente con backend NestJS y frontend Vite. \\
+26/09/2026 21:19 & Backend: protección SSRF, puntajes por reglas, historial en SQLite, PDF y progreso por SSE. \\
+26/09/2026 21:30 & Frontend: informe por pestañas, historial, comparación y editor de flujos. \\
+26/09/2026 22:10 & Recorridos de varias páginas, prueba de teclado y nueva interfaz. \\
+27/09/2026 11:21 & IA de respaldo: modelo local en LM Studio cuando se agota Gemini. \\
+29/09/2026 07:32 & Capturas de escritorio y móvil separadas por pantalla y en alta resolución. \\
+01/10/2026 09:16 & Recomendaciones de mejora priorizadas por impacto y esfuerzo en el informe, Excel y PDF. \\
+01/10/2026 10:07 & Varias claves de Gemini y optimización del modelo local. \\
+01/12/2026 07:52 & NVIDIA como respaldo, imagen del rediseño e inicio de sesión de un solo uso. \\
+01/12/2026 08:00 & Tiempo estimado en la barra de progreso. \\
+01/12/2026 08:25 & Login robusto, pantalla de acceso y paneles del menú en el recorrido. \\
+01/12/2026 & Informe técnico en \LaTeX{}. \\ \bottomrule
+\end{longtable}
+
+\subsubsection{Capturas adicionales}
+\captura[0.95]{02_historial.png}{Historial de evaluaciones con puntaje global, Nielsen y accesibilidad.}{fig:hist}
+\captura[0.95]{06_nielsen.png}{Pestaña de heurísticas de Nielsen: resultado, severidad, evidencia y recomendación por criterio.}{fig:nielsen}
+\captura[0.85]{04_rediseno_panel.png}{Comparación ``Antes / Después'' dentro de la pestaña de recomendaciones.}{fig:panel}
+
+\end{document}
