@@ -9,7 +9,9 @@ Módulo para el **Usability Test Dashboard** (NestJS + React). Recibe la URL de 
 - **Core Web Vitals** (LCP, CLS, FCP, TTFB)
 - **Matriz de usability test del curso** (claridad, facilidad de aprendizaje, eficiencia, eficacia, prevención de errores, satisfacción)
 
-y genera el **Excel ya lleno** y un **informe PDF**, con puntajes, evidencias, recomendaciones y un **backlog de historias de usuario** (hallazgo → HU → sprint). Las evaluaciones quedan guardadas en un **historial** y se pueden **comparar** (antes / después de un sprint).
+y genera el **Excel ya lleno** y un **informe PDF**, con puntajes, evidencias, **recomendaciones priorizadas**, una **imagen de la página con las mejoras aplicadas** (antes / después) y un **backlog de historias de usuario** (hallazgo → HU → sprint). Las evaluaciones quedan guardadas en un **historial** y se pueden **comparar** (antes / después de un sprint).
+
+**Páginas con inicio de sesión:** se ingresan usuario y contraseña (de un solo uso: no se guardan en la base, el informe ni los registros). El agente evalúa la **pantalla de login**, inicia sesión, evalúa la **página principal** y recorre **hasta 8 paneles del menú** de la aplicación, sin pulsar nunca «Cerrar sesión», «Eliminar» ni enlaces externos.
 
 ## Inicio rápido
 
@@ -18,7 +20,7 @@ Requisitos: **Node.js 22.13 o superior** (se usa el módulo `node:sqlite`) y una
 ```bash
 npm run setup      # instala backend, frontend y Chromium
 npm run dev        # backend en http://localhost:3100 y frontend en http://localhost:5180
-npm test           # 83 tests unitarios del backend
+npm test           # 106 tests unitarios del backend
 npm run ia-local   # (opcional) prepara el modelo local de respaldo en LM Studio
 ```
 
@@ -191,6 +193,15 @@ Niveles: ≥85 Excelente, ≥70 Bueno, ≥50 Regular, <50 Deficiente. Los Core W
 | `DATA_DIR` | `./data` | Carpeta de la base SQLite y las capturas. |
 | `PORT` / `FRONTEND_ORIGIN` | `3100` / `http://localhost:5180` | Puerto del backend y origen permitido por CORS. |
 | `PLAYWRIGHT_CHROMIUM_PATH` | — | Ruta a un Chromium propio (opcional). |
+| `GEMINI_API_KEYS` | — | Varias claves separadas por coma; si una agota la cuota se usa la siguiente. |
+| `NVIDIA_API_KEY` / `NVIDIA_MODEL` | — / `nvidia/nemotron-3.5-super-vl-120b-a12b` | Segundo proveedor de IA (NVIDIA NIM). Orden: Gemini → NVIDIA → modelo local. |
+| `NVIDIA_REDESIGN_MODEL` / `REDESIGN_AUTO` | igual que `NVIDIA_MODEL` / `true` | Modelo que dibuja la imagen del rediseño y si se genera al terminar cada evaluación. |
+| `USABILITY_LOGIN_WAIT_MS` | `30000` | Tiempo máximo de espera tras enviar el login (servidores que "duermen", como Heroku). |
+| `USABILITY_MAX_PANELS` | `8` | Paneles del menú que se evalúan después de iniciar sesión. |
+
+## Imagen del rediseño
+
+Al terminar el análisis, un modelo con visión de NVIDIA mira la primera pantalla real y **escribe esa misma pantalla en HTML aplicando las recomendaciones**; Chromium la dibuja (sin JavaScript ni red) y se guarda la captura. Cada cambio lleva la etiqueta verde **«Mejora N»**, que corresponde a la recomendación N. No se usa un generador de imágenes porque deforma los textos. Es una maqueta aproximada: aparece en la pestaña Recomendaciones (Antes / Después), en el PDF y en la hoja «Rediseño» del Excel. Tarda entre 20 s y 1 min por página.
 
 ## IA de respaldo local (LM Studio)
 
@@ -202,7 +213,7 @@ Preparación (una vez por sesión, con LM Studio instalado y el modelo descargad
 npm run ia-local
 ```
 
-Enciende el servidor de LM Studio (puerto 1234) y carga `qwen/qwen3.5-9b` con **12 288 tokens de contexto**. Configuración medida en una RTX 5060 de 8 GB:
+Enciende el servidor de LM Studio (puerto 1234) y carga automáticamente un modelo **con visión** (por defecto `qwen3.5-9b-vision`) con **32 768 tokens de contexto** y una consulta a la vez. Configuración medida en una RTX 5060 de 8 GB (los primeros valores se midieron con 12k de contexto):
 
 | Ajuste | Por qué |
 |---|---|

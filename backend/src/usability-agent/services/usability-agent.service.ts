@@ -83,10 +83,12 @@ export class UsabilityAgentService {
     if (this.running >= MAX_CONCURRENT && this.waiting.length >= MAX_QUEUE) {
       throw new ServiceUnavailableException('Hay demasiadas evaluaciones en curso. Intente de nuevo en unos minutos.');
     }
-    const checkpoints = steps.filter((s) => s.action === 'evaluate').length;
+    // Con inicio de sesión se evalúa también la pantalla de login: siempre es un recorrido
+    const evaluates = steps.filter((s) => s.action === 'evaluate').length;
+    const pagesTotal = credentials ? Math.max(1, evaluates) + 1 : Math.max(1, evaluates);
     const id = randomUUID();
     const state = new BehaviorSubject<JobState>({
-      id, url, kind: checkpoints > 0 ? 'journey' : 'page', pagesTotal: Math.max(1, checkpoints),
+      id, url, kind: evaluates > 0 || credentials ? 'journey' : 'page', pagesTotal,
       status: 'queued', progress: 0, step: 'En cola…', queuePosition: null, error: null, createdAt: new Date().toISOString(),
     });
     const job: Job = { state, url, steps, credentials: credentials ? { ...credentials } : undefined };
@@ -239,6 +241,8 @@ export class UsabilityAgentService {
   private async evaluateJourney(id: string, job: Job, progress: ProgressFn) {
     const { url, steps } = job;
     const checkpoints = await this.capture(job, progress, [5, 35]);
+    // Con sesión iniciada se descubren los paneles del menú: se informa el total real de páginas
+    if (checkpoints.length !== job.state.value.pagesTotal) this.emit(job, { pagesTotal: checkpoints.length });
     const n = checkpoints.length;
     const createdAt = new Date().toISOString();
     const pages: EvaluationReport[] = [];
@@ -251,6 +255,19 @@ export class UsabilityAgentService {
       report = withLogin(report, job);
       await this.saveCheckpoint(report, cp);
       pages.push(report);
+    }
+
+    // Imagen "así se vería con las mejoras" de cada página (los fallos solo se avisan)
+    if (REDESIGN_AUTO && this.redesign.available) {
+      for (const [i, p] of pages.entries()) {
+        if (!p.recommendations?.length) continue;
+        progress(90, `Generando la imagen con las mejoras: página ${i + 1} de ${n} (${checkpoints[i].label})…`);
+        try {
+          pages[i] = await this.redesign.generate(p);
+        } catch (e: any) {
+          this.logger.warn(`No se pudo generar el rediseño de ${p.finalUrl}: ${e?.message}`);
+        }
+      }
     }
 
     progress(92, 'Redactando la síntesis del recorrido completo…');
@@ -345,6 +362,9 @@ export class UsabilityAgentService {
   ): Promise<EvaluationReport> {
     const { snapshot, accessibility } = cp;
     const warnings: string[] = [];
+    if (cp.loginWall) {
+      warnings.push('La página pidió iniciar sesión, así que se evaluó la pantalla de acceso. Para evaluar el contenido privado marque «La página requiere iniciar sesión» e ingrese un usuario de prueba.');
+    }
     if (snapshot.httpStatus && snapshot.httpStatus >= 400) {
       warnings.push(`La página respondió con estado HTTP ${snapshot.httpStatus}; la evaluación puede no representar el sitio real.`);
     }

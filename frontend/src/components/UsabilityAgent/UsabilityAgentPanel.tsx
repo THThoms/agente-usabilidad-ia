@@ -35,7 +35,7 @@ function phases(job: JobState) {
  * a medida que avanza pesa más la velocidad real medida (tiempo transcurrido / porcentaje).
  */
 export function estimateRemaining(job: Pick<JobState, 'kind' | 'pagesTotal' | 'progress'>, elapsedSec: number): number {
-  const typical = job.kind === 'journey' ? 60 + 100 * job.pagesTotal : 150;
+  const typical = job.kind === 'journey' ? 60 + 130 * job.pagesTotal : 150;
   const byTypical = Math.max(typical - elapsedSec, 20);
   const p = job.progress;
   if (p < 8 || elapsedSec < 10) return byTypical;
@@ -257,7 +257,8 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
                       </label>
                     </div>
                     <p className="ua-help">
-                      Se usan una sola vez para entrar a la página y no se guardan en ningún lado. Las capturas de la sesión sí se envían a la IA:
+                      Se evaluará la pantalla de inicio de sesión, la página principal con la sesión iniciada y hasta 8 paneles de su menú (nunca se pulsa «Cerrar sesión» ni «Eliminar»). Puede tardar 15-25 minutos.
+                      El usuario y la contraseña se usan una sola vez para entrar a la página y no se guardan en ningún lado. Las capturas de la sesión sí se envían a la IA:
                       use una cuenta de prueba.
                     </p>
                   </fieldset>

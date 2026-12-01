@@ -39,6 +39,8 @@ export interface Checkpoint {
   stepIndex: number;
   snapshot: PageSnapshot;
   accessibility: AccessibilityResult;
+  /** La página evaluada muestra un formulario de acceso y no se dieron credenciales. */
+  loginWall?: boolean;
 }
 
 interface Session {
@@ -92,12 +94,15 @@ export class PageCrawlerService implements OnModuleDestroy {
     onProgress: ProgressFn = () => undefined,
     range: [number, number] = [10, 50],
     credentials?: LoginCredentials,
+    /** Con sesión iniciada: evaluar también los paneles del menú de la aplicación. */
+    explorePanels = true,
   ): Promise<Checkpoint[]> {
     const url = await assertPublicUrl(rawUrl);
     const loginUrl = credentials?.loginUrl ? await assertPublicUrl(credentials.loginUrl) : null;
     const hasCheckpoints = steps.some((s) => s.action === 'evaluate');
     const plan: FlowStep[] = hasCheckpoints ? steps : [...steps, { action: 'evaluate' }];
-    const total = plan.filter((s) => s.action === 'evaluate').length;
+    // Con inicio de sesión, la pantalla de login es la primera página del recorrido
+    let total = plan.filter((s) => s.action === 'evaluate').length + (credentials ? 1 : 0);
     const at = (frac: number) => Math.round(range[0] + (range[1] - range[0]) * Math.min(1, frac));
 
     const browser = await this.getBrowser();
@@ -132,8 +137,17 @@ export class PageCrawlerService implements OnModuleDestroy {
         await dismissCookieBanners(page);
       };
       await open(loginUrl ?? url);
+      const checkpoints: Checkpoint[] = [];
       if (credentials) {
-        onProgress(at(0.03), 'Iniciando sesión con el usuario indicado…');
+        // 1) Se evalúa la pantalla de inicio de sesión tal como la ve el usuario (antes de escribir nada)
+        if (await page.locator(PASSWORD_INPUT).or(page.locator(USERNAME_INPUT)).count().catch(() => 0)) {
+          const cp = await this.snapshot(session, browser, contexts, (frac, text) => onProgress(at(frac / total), `Página 1 de ${total} (inicio de sesión): ${text}`));
+          checkpoints.push({ label: 'Inicio de sesión', stepIndex: -1, ...cp });
+          // Se vuelve a cargar para iniciar sesión desde un formulario limpio (la prueba de teclado movió el foco)
+          await open(loginUrl ?? url);
+        }
+        // 2) Se inicia sesión y se continúa con la página completa
+        onProgress(at(checkpoints.length / total + 0.01), 'Iniciando sesión con el usuario indicado…');
         await logIn(page, credentials);
         await assertFinalUrlIsPublic(page);
         await assertNotBotChallenge(page);
@@ -143,7 +157,6 @@ export class PageCrawlerService implements OnModuleDestroy {
         session.stepStart = Date.now();
       }
 
-      const checkpoints: Checkpoint[] = [];
       for (const [i, step] of plan.entries()) {
         if (step.action !== 'evaluate') {
           const done = checkpoints.length;
@@ -161,9 +174,38 @@ export class PageCrawlerService implements OnModuleDestroy {
         }
         const n = checkpoints.length;
         const prefix = total > 1 ? `Página ${n + 1} de ${total}: ` : '';
-        const label = step.value?.trim() || (total > 1 ? `Página ${n + 1}` : (await page.title()) || page.url());
+        const label =
+          step.value?.trim() ||
+          (credentials && n === 1 && !hasCheckpoints ? 'Página principal (con sesión)' : total > 1 ? `Página ${n + 1}` : (await page.title()) || page.url());
         const cp = await this.snapshot(session, browser, contexts, (frac, text) => onProgress(at((n + frac) / total), prefix + text));
-        checkpoints.push({ label: label.slice(0, 80), stepIndex: i, ...cp });
+        const loginWall = !credentials && (await page.locator(PASSWORD_INPUT).count().catch(() => 0)) > 0;
+        checkpoints.push({ label: label.slice(0, 80), stepIndex: i, ...cp, loginWall });
+      }
+
+      // 3) Paneles del menú de la aplicación (solo con sesión iniciada y sin flujo propio)
+      if (credentials && explorePanels && !hasCheckpoints && MAX_PANELS > 0) {
+        const panels = await discoverPanels(page, MAX_PANELS);
+        this.logger.log(`Paneles encontrados en el menú: ${panels.map((x) => x.label).join(', ') || 'ninguno'}`);
+        total = checkpoints.length + panels.length;
+        for (const panel of panels) {
+          const n = checkpoints.length;
+          onProgress(at(n / total), `Página ${n + 1} de ${total}: abriendo el panel «${panel.label}»…`);
+          const ok = await openPanel(page, panel, (u) => open(u));
+          if (!ok) {
+            this.logger.warn(`No se pudo abrir el panel «${panel.label}»; se omite.`);
+            continue;
+          }
+          await assertFinalUrlIsPublic(page);
+          await assertNotBotChallenge(page);
+          await dismissCookieBanners(page);
+          if (await page.locator(PASSWORD_INPUT).count().catch(() => 0)) {
+            this.logger.warn('Al abrir un panel la aplicación volvió a pedir inicio de sesión; se detiene la exploración.');
+            break;
+          }
+          session.stepStart = Date.now();
+          const cp = await this.snapshot(session, browser, contexts, (frac, text) => onProgress(at((n + frac) / total), `Página ${n + 1} de ${total} (${panel.label}): ${text}`));
+          checkpoints.push({ label: `Panel: ${panel.label}`.slice(0, 80), stepIndex: -1, ...cp });
+        }
       }
       return checkpoints;
     } finally {
@@ -357,6 +399,20 @@ const USERNAME_INPUT = [
  */
 async function logIn(page: Page, c: LoginCredentials) {
   const fail = (msg: string) => new BadRequestException(msg);
+  // Peticiones que el sitio hace al enviar (solo método, ruta y estado; nunca el contenido)
+  const calls: { method: string; path: string; status: number | null }[] = [];
+  const onResponse = (r: { request(): { method(): string; resourceType(): string }; url(): string; status(): number }) => {
+    const req = r.request();
+    if (req.method() !== 'GET' && ['xhr', 'fetch', 'document'].includes(req.resourceType())) {
+      calls.push({ method: req.method(), path: safePath(r.url()), status: r.status() });
+    }
+  };
+  const onFailed = (req: { method(): string; url(): string }) => {
+    if (req.method() !== 'GET') calls.push({ method: req.method(), path: safePath(req.url()), status: null });
+  };
+  const describeCalls = () => calls.map((x) => `${x.method} ${x.path} → ${x.status ?? 'sin respuesta'}`).join(', ') || 'ninguna';
+  page.on('response', onResponse);
+  page.on('requestfailed', onFailed);
   try {
     let password = page.locator(PASSWORD_INPUT).first();
     const user = page.locator(USERNAME_INPUT).first();
@@ -365,33 +421,75 @@ async function logIn(page: Page, c: LoginCredentials) {
       if (!(await user.count())) {
         throw fail('No se encontró un formulario de inicio de sesión en la página. Indique la URL de la página de login en "URL de inicio de sesión".');
       }
-      await user.fill(c.username, { timeout: STEP_TIMEOUT_MS });
+      await typeInto(user, c.username, 'usuario');
       await submitFrom(page, user);
       password = page.locator(PASSWORD_INPUT).first();
-      await password.waitFor({ state: 'visible', timeout: STEP_TIMEOUT_MS }).catch(() => {
+      await password.waitFor({ state: 'visible', timeout: LOGIN_WAIT_MS }).catch(() => {
         throw fail('Después de ingresar el usuario no apareció el campo de contraseña. Revise el usuario o la URL de inicio de sesión.');
       });
     } else if (await user.count()) {
-      await user.fill(c.username, { timeout: STEP_TIMEOUT_MS });
+      await typeInto(user, c.username, 'usuario');
     }
-    await password.fill(c.password, { timeout: STEP_TIMEOUT_MS });
+    await typeInto(password, c.password, 'contraseña');
+    const startUrl = page.url();
     await submitFrom(page, password);
-    await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => undefined);
-    // Si el campo de contraseña sigue a la vista, el sitio rechazó el inicio de sesión
-    if (await page.locator(PASSWORD_INPUT).count()) {
-      await page.waitForTimeout(1500);
-      if (await page.locator(PASSWORD_INPUT).count()) {
-        throw fail(
-          (await hasLoginError(page))
-            ? 'No se pudo iniciar sesión: el sitio no aceptó el usuario o la contraseña.'
-            : 'No se pudo iniciar sesión: el sitio sigue mostrando el formulario de acceso. Revise el usuario y la contraseña.',
-        );
-      }
+
+    // Se espera el resultado hasta LOGIN_WAIT_MS: los servidores que "duermen" (Heroku, Render…) tardan en responder
+    const deadline = Date.now() + LOGIN_WAIT_MS;
+    while (Date.now() < deadline) {
+      if (!(await page.locator(PASSWORD_INPUT).count().catch(() => 0))) break; // el formulario desapareció: sesión iniciada
+      const siteError = await loginErrorText(page, c);
+      if (siteError) throw fail(`No se pudo iniciar sesión. El sitio respondió: «${siteError}». Revise el usuario y la contraseña.`);
+      await page.waitForTimeout(500);
     }
+    if (await page.locator(PASSWORD_INPUT).count().catch(() => 0)) {
+      const last = calls[calls.length - 1];
+      const server = last
+        ? last.status === null
+          ? ` La petición ${last.method} ${last.path} no obtuvo respuesta.`
+          : ` El servidor respondió ${last.status} a ${last.method} ${last.path}${last.status === 401 || last.status === 403 ? ' (credenciales rechazadas)' : ''}.`
+        : ' El formulario no envió ninguna petición al servidor.';
+      throw fail(`No se pudo iniciar sesión: después de ${Math.round(LOGIN_WAIT_MS / 1000)} s el sitio sigue mostrando el formulario de acceso.${server}`);
+    }
+    await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => undefined);
+    loginLogger.log(`Sesión iniciada en ${new URL(page.url()).origin} (peticiones: ${describeCalls()})`);
   } catch (e) {
-    if (e instanceof BadRequestException) throw e;
+    if (e instanceof BadRequestException) {
+      loginLogger.warn(`${e.message} [peticiones: ${describeCalls()}]`);
+      throw e;
+    }
     // El error de Playwright podría incluir lo que se escribió: se reemplaza por un mensaje genérico
     throw fail('No se pudo completar el inicio de sesión en la página (el formulario no respondió como se esperaba).');
+  } finally {
+    page.off('response', onResponse);
+    page.off('requestfailed', onFailed);
+  }
+}
+
+const LOGIN_WAIT_MS = Number(process.env.USABILITY_LOGIN_WAIT_MS ?? 30000);
+const loginLogger = new Logger('Login');
+
+/** Ruta de una URL sin la consulta (podría llevar datos). */
+function safePath(url: string): string {
+  try {
+    return new URL(url).pathname.slice(0, 80);
+  } catch {
+    return '?';
+  }
+}
+
+/**
+ * Escribe en el campo y comprueba que quedó escrito. Algunas aplicaciones (React, Angular, máscaras de entrada)
+ * no registran un `fill` directo: en ese caso se escribe tecla por tecla, como una persona.
+ */
+async function typeInto(field: ReturnType<Page['locator']>, value: string, label: string) {
+  await field.click({ timeout: STEP_TIMEOUT_MS }).catch(() => undefined);
+  await field.fill(value, { timeout: STEP_TIMEOUT_MS });
+  if ((await field.inputValue().catch(() => '')) === value) return;
+  await field.fill('', { timeout: STEP_TIMEOUT_MS });
+  await field.pressSequentially(value, { delay: 30, timeout: STEP_TIMEOUT_MS });
+  if ((await field.inputValue().catch(() => '')) !== value) {
+    throw new BadRequestException(`No se pudo escribir el ${label} en el formulario de la página.`);
   }
 }
 
@@ -423,9 +521,99 @@ async function submitFrom(page: Page, field: ReturnType<Page['locator']>) {
   }
 }
 
-async function hasLoginError(page: Page): Promise<boolean> {
-  const text = await page.locator('[role="alert"]:visible, .error:visible, .alert-danger:visible').allInnerTexts().catch(() => []);
-  return text.some((t) => /incorrect|inválid|invalid|wrong|error|no coincide|failed/i.test(t));
+/**
+ * Texto de error de inicio de sesión visible en la página (alertas, avisos tipo "toast", mensajes bajo el formulario).
+ * Se quita cualquier aparición del usuario o la contraseña antes de mostrarlo.
+ */
+async function loginErrorText(page: Page, c: LoginCredentials): Promise<string | null> {
+  const sel = [
+    '[role="alert"]', '[aria-live="assertive"]', '[role="status"]', '.error', '.alert-danger', '.alert-error', '.invalid-feedback',
+    '.text-danger', '.text-red-500', '.text-red-600', '.Toastify__toast', '[data-sonner-toast]', '.toast', '.MuiAlert-message', '.ant-message',
+  ].map((x) => `${x}:visible`).join(', ');
+  const texts = await page.locator(sel).allInnerTexts().catch(() => [] as string[]);
+  const hit = texts
+    .map((t) => t.trim())
+    .find((t) => t && t.length < 300 && /incorrect|inválid|invalid|wrong|error|no coincide|failed|credencial|no existe|not found|denegad|bloquead|intente/i.test(t));
+  if (!hit) return null;
+  let clean = hit.replace(/\s+/g, ' ').slice(0, 160);
+  for (const secret of [c.password, c.username]) if (secret) clean = clean.split(secret).join('***');
+  return clean;
+}
+
+/** Máximo de paneles del menú que se evalúan después de iniciar sesión. */
+const MAX_PANELS = Math.max(0, Number(process.env.USABILITY_MAX_PANELS ?? 8));
+/** Enlaces que nunca se abren al explorar: cerrar sesión, borrar, descargas… */
+const UNSAFE_LINK = /logout|log-out|log out|signout|sign-out|sign out|salir|cerrar sesi|desconect|eliminar|borrar|delete|remove|exportar|descargar|download/i;
+
+interface PanelLink {
+  /** Valor tal cual del atributo href (para encontrar el enlace y hacer clic). */
+  raw: string;
+  href: string;
+  label: string;
+}
+
+/**
+ * Enlaces del menú de la aplicación (navegación, barra lateral, encabezado) del mismo sitio,
+ * sin repetir, sin la página actual ni el login y sin acciones peligrosas.
+ */
+async function discoverPanels(page: Page, max: number): Promise<PanelLink[]> {
+  const found = await page.evaluate(() => {
+    const visible = (el: Element) => (el as HTMLElement).offsetWidth > 0 || (el as HTMLElement).offsetHeight > 0 || el.getClientRects().length > 0;
+    const pick = (sel: string) =>
+      [...document.querySelectorAll<HTMLAnchorElement>(sel)]
+        .filter((a) => visible(a) && !a.hasAttribute('download') && a.target !== '_blank')
+        .map((a) => ({
+          raw: a.getAttribute('href') || '',
+          href: a.href,
+          label: (a.innerText || a.getAttribute('aria-label') || a.title || '').trim().replace(/\s+/g, ' ').slice(0, 40),
+        }));
+    const menu = pick(
+      'nav a[href], aside a[href], header a[href], [role="navigation"] a[href], [role="menu"] a[href], [class*="sidebar" i] a[href], [class*="menu" i] a[href], [class*="nav" i] a[href]',
+    );
+    return menu.length >= 2 ? menu : pick('a[href]');
+  });
+  const here = new URL(page.url());
+  const seen = new Set<string>([here.pathname + here.search]);
+  const out: PanelLink[] = [];
+  for (const l of found) {
+    let u: URL;
+    try {
+      u = new URL(l.href);
+    } catch {
+      continue;
+    }
+    if (!/^https?:$/.test(u.protocol) || u.origin !== here.origin) continue;
+    if (!l.raw || l.raw.startsWith('#') || /^(javascript|mailto|tel):/i.test(l.raw)) continue;
+    if (/\.(pdf|zip|xlsx?|docx?|csv|png|jpe?g|gif|svg)$/i.test(u.pathname)) continue;
+    if (UNSAFE_LINK.test(l.label) || UNSAFE_LINK.test(u.pathname)) continue;
+    if (/login|signin|sign-in|registro|register|signup|ingresar/i.test(u.pathname)) continue;
+    const key = u.pathname + u.search;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ raw: l.raw, href: u.toString(), label: l.label || u.pathname });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/**
+ * Abre un panel con un clic en su enlace (en aplicaciones de una sola página así no se pierde la sesión);
+ * si el enlace no está a la vista, navega a su dirección.
+ */
+async function openPanel(page: Page, panel: PanelLink, goto: (u: URL) => Promise<void>): Promise<boolean> {
+  try {
+    const link = page.locator(`a[href="${panel.raw.replace(/"/g, '\\"')}"]:visible`).first();
+    if (await link.count()) {
+      await link.click({ timeout: STEP_TIMEOUT_MS });
+      await page.waitForLoadState('load', { timeout: STEP_TIMEOUT_MS }).catch(() => undefined);
+      await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => undefined);
+      if (new URL(page.url()).pathname === new URL(panel.href).pathname) return true;
+    }
+    await goto(new URL(panel.href));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Ejecuta un paso del flujo. Devuelve la respuesta si hubo una navegación con goto. */
