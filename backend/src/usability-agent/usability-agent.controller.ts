@@ -34,7 +34,7 @@ export class UsabilityAgentController {
   @UsePipes(new ValidationPipe({ whitelist: true, forbidNonWhitelisted: true }))
   evaluate(@Body() dto: EvaluateUrlDto) {
     // Las credenciales (si las hay) solo se usan para iniciar sesión en esta evaluación; no se guardan
-    return this.agent.start(dto.url, dto.steps ?? [], dto.credentials);
+    return this.agent.start(dto.url, dto.steps ?? [], dto.credentials, dto.context ? cleanContext(dto.context) : undefined);
   }
 
   @Get('evaluations')
@@ -138,6 +138,13 @@ export class UsabilityAgentController {
     res.set({ 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, max-age=86400' });
     res.end(img);
   }
+}
+
+/** Quita espacios sobrantes y textos vacíos del contexto. */
+function cleanContext(c: EvaluateUrlDto['context'] & object) {
+  const primaryTask = c.primaryTask?.trim();
+  const notes = c.notes?.trim();
+  return { pageType: c.pageType, audience: c.audience, device: c.device, ...(primaryTask ? { primaryTask } : {}), ...(notes ? { notes } : {}) };
 }
 
 function fileName(report: { url: string; finalUrl?: string; createdAt: string }, ext: string, kind = 'Evaluacion') {

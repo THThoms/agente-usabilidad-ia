@@ -4,7 +4,7 @@
  * y el backend completa lo que falte, así el Excel siempre sale completo.
  */
 
-export type Framework = 'NIELSEN' | 'GESTALT' | 'ISO_9241_210';
+export type Framework = 'NIELSEN' | 'GESTALT' | 'ISO_9241_210' | 'CONTEXTO';
 
 export interface Criterion {
   id: string;

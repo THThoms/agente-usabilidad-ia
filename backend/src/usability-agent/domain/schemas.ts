@@ -30,10 +30,11 @@ function criterionArray(criteria: Criterion[]) {
   };
 }
 
-export function heuristicSchema(nielsen: Criterion[], iso: Criterion[], includeMatrix = true) {
+export function heuristicSchema(nielsen: Criterion[], iso: Criterion[], includeMatrix = true, contextChecks: Criterion[] = []) {
   const properties: Record<string, object> = {};
   if (nielsen.length) properties.nielsen = criterionArray(nielsen);
   if (iso.length) properties.iso = criterionArray(iso);
+  if (contextChecks.length) properties.contextChecks = criterionArray(contextChecks);
   if (includeMatrix) {
     properties.courseMatrix = {
       type: 'ARRAY',

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { SCORE_SECTION_LABELS, SCORE_WEIGHTS, weightsDescription } from '../domain/criteria';
 import { CriterionEvaluation, EvaluationReport, ImprovementRecommendation, JourneyReport, VitalRating } from '../domain/report.types';
 import { isQuickWin } from '../domain/scoring';
+import { contextSummary, PAGE_PROFILES } from '../domain/page-context';
 import type { StoredEvaluation } from './evaluation-store.service';
 import { PageCrawlerService } from './page-crawler.service';
 
@@ -151,6 +152,7 @@ function pageBody(
   <table class="info">
     <tr><td>URL evaluada</td><td>${esc(r.finalUrl)}</td></tr>
     <tr><td>Título de la página</td><td>${esc(r.pageTitle || '—')}</td></tr>
+    ${r.context ? `<tr><td>Contexto</td><td>${esc(contextSummary(r.context))}</td></tr>` : ''}
     <tr><td>Fecha</td><td>${esc(new Date(r.createdAt).toLocaleString('es-EC', { timeZone: 'America/Guayaquil' }))}</td></tr>
     <tr><td>Evaluador</td><td>${esc(r.aiUsed ? `Agente IA (${r.model})${r.consistency.runs > 1 ? ` · ${r.consistency.runs} corridas, coincidencia ${r.consistency.agreementPct ?? '—'} %` : ''} — requiere revisión del equipo` : 'Análisis automático (sin IA)')}</td></tr>
     ${r.flow.length ? `<tr><td>Flujo previo</td><td>${r.flow.map((f, i) => `${i + 1}. ${esc(f.action)} ${esc(f.selector ?? '')} ${esc(f.value ?? '')}`).join('<br>')}</td></tr>` : ''}
@@ -189,6 +191,10 @@ function pageBody(
   ${criteriaTable('Heurísticas de Nielsen', r.nielsen)}
   ${criteriaTable('Leyes de la Gestalt', r.gestalt)}
   ${criteriaTable('ISO 9241-210', r.iso)}
+  ${r.context && r.contextChecks?.length
+    ? `${criteriaTable(`Criterios del tipo de página: ${PAGE_PROFILES[r.context.pageType].label}`, r.contextChecks)}
+  <p class="muted">Puntaje de estos criterios: ${r.contextScore ?? 'N/A'}/100. Se informan aparte y no cambian la nota global, para que evaluaciones con distinto contexto sigan siendo comparables.</p>`
+    : ''}
 
   <h2>Accesibilidad (WCAG 2.2)</h2>
   <p>Puntaje ${r.accessibility.score}/100 (axe-core ${r.accessibility.axeScore}${k ? ` · teclado ${k.score}` : ''}) · ${r.accessibility.passesCount} reglas aprobadas · ${r.accessibility.violations.length} incumplidas.</p>

@@ -1,3 +1,4 @@
+import type { EvaluationContext } from './context';
 /* Tipos (espejo de backend/src/usability-agent/domain/report.types.ts) */
 
 export type Result = 'Cumple' | 'Cumple parcialmente' | 'No cumple' | 'No verificable';
@@ -112,6 +113,11 @@ export interface Report {
   redesign?: { model: string; createdAt: string };
   /** Se evaluó con sesión iniciada (las credenciales no se guardan). */
   login?: { used: true; loginUrl?: string };
+  /** Tipo de página y usuario objetivo elegidos antes de evaluar. */
+  context?: EvaluationContext;
+  /** Criterios propios del tipo de página (no entran en la nota global). */
+  contextChecks?: CriterionEvaluation[];
+  contextScore?: number | null;
   scores: Scores;
 }
 
@@ -151,6 +157,7 @@ export interface JourneyReport {
   executiveSummary: string;
   backlog: Report['backlog'];
   recommendations?: ImprovementRecommendation[];
+  context?: EvaluationContext;
 }
 
 export type StoredReport = Report | JourneyReport;

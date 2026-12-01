@@ -164,7 +164,7 @@ se les exige responder con un esquema JSON fijo y temperatura 0, su salida se pu
   \item \textbf{Inteligencia artificial:} Google Gemini 3.5 Flash como proveedor principal \cite{gemini}; NVIDIA NIM con el
   modelo multimodal Nemotron 3.5 Super VL como respaldo y como generador del rediseño \cite{nvidianim}; Qwen 3.5 9B con
   visión servido por LM Studio como último respaldo, sin internet \cite{lmstudio}.
-  \item \textbf{Calidad y documentación:} Jest (106 pruebas unitarias), Git para el control de versiones y \LaTeX{} para este informe.
+  \item \textbf{Calidad y documentación:} Jest (126 pruebas unitarias), Git para el control de versiones y \LaTeX{} para este informe.
 \end{itemize}
 
 \subsection{Arquitectura de la solución}
@@ -346,10 +346,32 @@ guarda nada de lo avanzado) y, si se recarga la página, la interfaz retoma la e
 en lugar de empezar de nuevo. Finalmente organizamos el
 repositorio con un \emph{commit} por etapa y la fecha real en que se hizo cada una.
 
+\subsubsection{Actividad 11 --- Evaluación según el tipo de página y el usuario objetivo, y tutorial de ingreso (1 de diciembre)}
+Una misma interfaz no se juzga igual para todos los usuarios: una tabla densa es eficiente para un empleado que la usa a
+diario, pero un problema grave para un adulto mayor; un juego para niños necesita textos cortos y respuestas inmediatas.
+Por eso, antes de evaluar, ahora se indica el \textbf{tipo de página} (tienda en línea, juegos, uso empresarial, educativa,
+noticias, entretenimiento, institucional, trámites, banca, salud o general), el \textbf{usuario objetivo} (niños, jóvenes,
+adultos, adultos mayores, profesionales o personas con discapacidad), el dispositivo principal y, opcionalmente, la tarea
+principal (figura~\ref{fig:contexto}).
+
+Con ese contexto la IA ajusta la severidad de cada hallazgo según cuánto afecta a ese usuario, redacta las historias de
+usuario y las recomendaciones para él, y el rediseño muestra mejoras pensadas para ese público. Además, cada tipo de página
+tiene entre cuatro y cinco \textbf{criterios propios}: por ejemplo, en una tienda se revisan la búsqueda y los filtros, la
+claridad del precio total, el carrito y las señales de confianza; en un sistema empresarial, la eficiencia en tareas
+frecuentes, la legibilidad de las tablas y la prevención de errores en los datos. Estos criterios se muestran en su propia
+pestaña, en el Excel y en el PDF, con su puntaje, pero no cambian la nota global, para que se puedan comparar evaluaciones
+hechas con distinto contexto.
+
+También agregamos un \textbf{tutorial de ingreso} de seis pasos que aparece la primera vez que se abre la aplicación y se
+puede volver a ver con el botón ``Ayuda'' (figura~\ref{fig:tutorial}). Se puede recorrer con el teclado y cerrar con Escape.
+
+\captura[0.6]{11_contexto.png}{Selección del tipo de página, el usuario objetivo, el dispositivo y la tarea principal.}{fig:contexto}
+\captura[0.8]{10_tutorial.png}{Primer paso del tutorial de ingreso.}{fig:tutorial}
+
 \subsection{Resultados obtenidos}
 
 \paragraph{Funcionamiento.} El agente evalúa una página en unos 2 a 3 minutos con Gemini, incluida la imagen del rediseño
-(entre 20 segundos y 1 minuto). Las 106 pruebas unitarias del backend pasan, y el frontend y el backend compilan sin
+(entre 20 segundos y 1 minuto). Las 126 pruebas unitarias del backend pasan, y el frontend y el backend compilan sin
 errores en cada etapa del historial de versiones que se verificó. La figura~\ref{fig:informe} muestra un informe real.
 
 \captura[0.95]{03_informe_resumen.png}{Informe de una evaluación: puntaje global, puntajes por sección, avisos y resumen ejecutivo.}{fig:informe}
@@ -461,7 +483,8 @@ coincide consigo misma, y por eso el Excel es editable y recalcula la nota si el
 01/12/2026 08:00 & Tiempo estimado en la barra de progreso. \\
 01/12/2026 08:25 & Login robusto, pantalla de acceso y paneles del menú en el recorrido. \\
 01/12/2026 & Informe técnico en \LaTeX{}. \\
-01/12/2026 & Detener la evaluación, retomarla al recargar la página y mostrar solo el tiempo restante. \\ \bottomrule
+01/12/2026 & Detener la evaluación, retomarla al recargar la página y mostrar solo el tiempo restante. \\
+01/12/2026 & Evaluación según el tipo de página y el usuario objetivo; tutorial de ingreso. \\ \bottomrule
 \end{longtable}
 
 \subsubsection{Capturas adicionales}

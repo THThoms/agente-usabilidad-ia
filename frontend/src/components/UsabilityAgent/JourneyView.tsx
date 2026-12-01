@@ -8,7 +8,7 @@ import { Alert, formatDate, Icon, ScoreRing, SectionScores, Warnings } from './u
 interface Props {
   journey: JourneyReport;
   api: Api;
-  onReevaluate: (flowOwner: { url: string; flow: JourneyReport['flow'] }) => void;
+  onReevaluate: (flowOwner: { url: string; flow: JourneyReport['flow']; context?: JourneyReport['context'] }) => void;
 }
 
 /** Informe de un recorrido: mapa de páginas, mapa de calor por sección, síntesis y backlog; clic en una página para ver su detalle. */
@@ -59,7 +59,7 @@ export default function JourneyView({ journey, api, onReevaluate }: Props) {
               <span><Icon name="code" size={13} /> {journey.flow.length} pasos</span>
             </div>
             <ExportActions id={journey.id} api={api}>
-              <button type="button" className="ua-btn ua-btn-ghost" onClick={() => onReevaluate({ url: journey.url, flow: journey.flow })}>
+              <button type="button" className="ua-btn ua-btn-ghost" onClick={() => onReevaluate({ url: journey.url, flow: journey.flow, context: journey.context })}>
                 <Icon name="refresh" size={16} /> Evaluar de nuevo
               </button>
             </ExportActions>

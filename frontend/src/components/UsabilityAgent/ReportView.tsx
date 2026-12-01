@@ -3,12 +3,13 @@ import type { Api } from './api';
 import {
   IMPACT_ES, resultClass, vitalClass, type CriterionEvaluation, type PerformanceMetrics, type Report,
 } from './types';
+import { contextLabel, pageTypeLabel } from './context';
 import Recommendations from './Recommendations';
 import Redesign from './Redesign';
 import ScreenshotGallery from './ScreenshotGallery';
 import { Alert, formatDate, Icon, ScoreRing, SectionScores, Warnings, type IconName } from './ui';
 
-type Tab = 'resumen' | 'mejoras' | 'nielsen' | 'gestalt' | 'iso' | 'wcag' | 'backlog' | 'capturas';
+type Tab = 'resumen' | 'mejoras' | 'tipo' | 'nielsen' | 'gestalt' | 'iso' | 'wcag' | 'backlog' | 'capturas';
 
 interface Props {
   report: Report;
@@ -25,6 +26,9 @@ export default function ReportView({ report, api, onReevaluate, onBack, backLabe
   const tabs: { id: Tab; label: string; count?: number }[] = [
     { id: 'resumen', label: 'Resumen' },
     { id: 'mejoras', label: 'Recomendaciones', count: report.recommendations?.length },
+    ...(report.context && report.contextChecks?.length
+      ? [{ id: 'tipo' as Tab, label: pageTypeLabel(report.context.pageType), count: problems(report.contextChecks) }]
+      : []),
     { id: 'nielsen', label: 'Nielsen', count: problems(report.nielsen) },
     { id: 'gestalt', label: 'Gestalt', count: problems(report.gestalt) },
     { id: 'iso', label: 'ISO 9241-210', count: problems(report.iso) },
@@ -57,6 +61,7 @@ export default function ReportView({ report, api, onReevaluate, onBack, backLabe
               {report.consistency.runs > 1 && <span>{report.consistency.runs} corridas · {report.consistency.agreementPct ?? '—'} % de coincidencia</span>}
               <span>Carga {(report.loadTimeMs / 1000).toFixed(1)} s</span>
               {report.login && <span><Icon name="lock" size={13} /> Con sesión iniciada</span>}
+              {report.context && <span title="Tipo de página y usuario objetivo"><Icon name="info" size={13} /> {contextLabel(report.context)}</span>}
               {report.flow.length > 0 && !report.journey && <span><Icon name="code" size={13} /> Flujo de {report.flow.length} pasos</span>}
             </div>
             <ExportActions id={report.id} api={api}>
@@ -102,6 +107,16 @@ export default function ReportView({ report, api, onReevaluate, onBack, backLabe
               <p className="ua-muted" style={{ marginTop: 0 }}>Ordenadas por impacto y esfuerzo: empiece por las marcadas como «Mejora rápida».</p>
               <Redesign report={report} api={api} />
               <Recommendations items={report.recommendations} />
+            </>
+          )}
+          {tab === 'tipo' && report.context && report.contextChecks && (
+            <>
+              <p className="ua-muted" style={{ marginTop: 0 }}>
+                Criterios propios de una página de tipo <strong>{pageTypeLabel(report.context.pageType)}</strong>
+                {report.context.primaryTask ? <> para la tarea «{report.context.primaryTask}»</> : null}.
+                Puntaje: <strong>{report.contextScore ?? 'N/A'}/100</strong>. No cambia la nota global, para que se puedan comparar evaluaciones con distinto contexto.
+              </p>
+              <CriteriaTable items={report.contextChecks} />
             </>
           )}
           {tab === 'nielsen' && <CriteriaTable items={report.nielsen} />}

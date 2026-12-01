@@ -4,6 +4,7 @@ import {
   ValidatorConstraint, ValidatorConstraintInterface,
 } from 'class-validator';
 import { FlowAction } from '../domain/report.types';
+import { Audience, AUDIENCES, DevicePriority, DEVICES, PAGE_PROFILES, PageType } from '../domain/page-context';
 
 const ACTIONS: FlowAction[] = ['goto', 'click', 'fill', 'press', 'wait', 'evaluate'];
 
@@ -67,6 +68,28 @@ export class LoginCredentialsDto {
   password!: string;
 }
 
+/** Tipo de página y usuario objetivo: la evaluación se ajusta a ellos. */
+export class EvaluationContextDto {
+  @IsIn(Object.keys(PAGE_PROFILES), { message: 'Tipo de página no válido.' })
+  pageType!: PageType;
+
+  @IsIn(Object.keys(AUDIENCES), { message: 'Usuario objetivo no válido.' })
+  audience!: Audience;
+
+  @IsIn(Object.keys(DEVICES), { message: 'Dispositivo prioritario no válido.' })
+  device!: DevicePriority;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  primaryTask?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(400)
+  notes?: string;
+}
+
 export class EvaluateUrlDto {
   @IsString()
   @IsNotEmpty({ message: 'La URL es obligatoria.' })
@@ -89,4 +112,9 @@ export class EvaluateUrlDto {
   @ValidateNested()
   @Type(() => LoginCredentialsDto)
   credentials?: LoginCredentialsDto;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => EvaluationContextDto)
+  context?: EvaluationContextDto;
 }

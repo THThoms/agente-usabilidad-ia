@@ -11,6 +11,8 @@ Módulo para el **Usability Test Dashboard** (NestJS + React). Recibe la URL de 
 
 y genera el **Excel ya lleno** y un **informe PDF**, con puntajes, evidencias, **recomendaciones priorizadas**, una **imagen de la página con las mejoras aplicadas** (antes / después) y un **backlog de historias de usuario** (hallazgo → HU → sprint). Las evaluaciones quedan guardadas en un **historial** y se pueden **comparar** (antes / después de un sprint).
 
+**Contexto de la evaluación:** antes de evaluar se elige el **tipo de página** (tienda, juegos, empresarial, educativa, noticias, entretenimiento, institucional, trámites, banca, salud o general), el **usuario objetivo** (niños, jóvenes, adultos mayores, profesionales, personas con discapacidad…), el dispositivo principal y la tarea principal. La IA ajusta la severidad y las recomendaciones a ese usuario y evalúa **4-5 criterios propios del tipo de página**, que se informan aparte y no cambian la nota global (así las evaluaciones siguen siendo comparables). La primera vez que se abre la aplicación aparece un **tutorial breve** (se puede volver a ver con «Ayuda»).
+
 **Páginas con inicio de sesión:** se ingresan usuario y contraseña (de un solo uso: no se guardan en la base, el informe ni los registros). El agente evalúa la **pantalla de login**, inicia sesión, evalúa la **página principal** y recorre **hasta 8 paneles del menú** de la aplicación, sin pulsar nunca «Cerrar sesión», «Eliminar» ni enlaces externos.
 
 ## Inicio rápido
@@ -20,7 +22,7 @@ Requisitos: **Node.js 22.13 o superior** (se usa el módulo `node:sqlite`) y una
 ```bash
 npm run setup      # instala backend, frontend y Chromium
 npm run dev        # backend en http://localhost:3100 y frontend en http://localhost:5180
-npm test           # 106 tests unitarios del backend
+npm test           # 126 tests unitarios del backend
 npm run ia-local   # (opcional) prepara el modelo local de respaldo en LM Studio
 ```
 

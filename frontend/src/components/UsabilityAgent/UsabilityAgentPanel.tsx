@@ -1,6 +1,9 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { createApi } from './api';
 import CompareView from './CompareView';
+import { DEFAULT_CONTEXT, type EvaluationContext } from './context';
+import ContextFields from './ContextFields';
+import Tutorial, { tutorialSeen } from './Tutorial';
 import { FLOW_EXAMPLES, flowToText, MAX_JOURNEY_PAGES, parseFlow } from './flow';
 import HistoryView from './HistoryView';
 import JourneyView from './JourneyView';
@@ -94,6 +97,8 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
   const [url, setUrl] = useState('');
   const [flowOpen, setFlowOpen] = useState(false);
   const [flowText, setFlowText] = useState('');
+  const [ctx, setCtx] = useState<EvaluationContext>(DEFAULT_CONTEXT);
+  const [showTutorial, setShowTutorial] = useState(() => !tutorialSeen());
   // Inicio de sesión: solo en memoria del navegador hasta enviar; la contraseña se borra al enviar
   const [needsLogin, setNeedsLogin] = useState(false);
   const [loginUrl, setLoginUrl] = useState('');
@@ -184,7 +189,9 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
       : undefined;
     setPassword(''); // no se deja la contraseña en pantalla ni en memoria del formulario
     try {
-      const started = await api.start(url.trim(), flow.steps, credentials);
+      const task = ctx.primaryTask?.trim();
+      const context: EvaluationContext = { pageType: ctx.pageType, audience: ctx.audience, device: ctx.device, ...(task ? { primaryTask: task } : {}) };
+      const started = await api.start(url.trim(), flow.steps, credentials, context);
       setJob(started);
       follow(started.id);
     } catch (err: any) {
@@ -192,8 +199,9 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
     }
   }
 
-  function prefill(targetUrl: string, steps: FlowStep[], login?: { loginUrl?: string }) {
+  function prefill(targetUrl: string, steps: FlowStep[], login?: { loginUrl?: string }, context?: EvaluationContext) {
     setUrl(targetUrl);
+    setCtx(context ?? DEFAULT_CONTEXT);
     // Si se evaluó con sesión iniciada, se vuelve a pedir el usuario y la contraseña (no se guardaron)
     setNeedsLogin(!!login);
     setLoginUrl(login?.loginUrl ?? '');
@@ -237,8 +245,8 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
 
   const renderResult = (r: StoredReport) =>
     isJourney(r)
-      ? <JourneyView key={r.id} journey={r} api={api} onReevaluate={(j) => prefill(j.url, j.flow)} />
-      : <ReportView key={r.id} report={r} api={api} onReevaluate={(p) => prefill(p.url, p.flow, p.login)} />;
+      ? <JourneyView key={r.id} journey={r} api={api} onReevaluate={(j) => prefill(j.url, j.flow, undefined, j.context)} />
+      : <ReportView key={r.id} report={r} api={api} onReevaluate={(p) => prefill(p.url, p.flow, p.login, p.context)} />;
 
   const goTo = (v: View) => {
     setView(v);
@@ -248,6 +256,7 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
 
   return (
     <section className="ua-panel" aria-labelledby="ua-title">
+      {showTutorial && <Tutorial onClose={() => setShowTutorial(false)} />}
       <header className="ua-side">
         <div className="ua-brand">
           <span className="ua-mark" aria-hidden="true">UX</span>
@@ -259,6 +268,9 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
         <nav className="ua-nav" aria-label="Secciones">
           <button type="button" aria-current={view === 'evaluar' ? 'page' : undefined} onClick={() => goTo('evaluar')}>
             <Icon name="play" size={16} /> Nueva evaluación
+          </button>
+          <button type="button" onClick={() => setShowTutorial(true)} title="Ver el tutorial de uso">
+            <Icon name="info" size={16} /> Ayuda
           </button>
           <button type="button" aria-current={view === 'historial' ? 'page' : undefined} onClick={() => goTo('historial')}>
             <Icon name="history" size={16} /> Historial
@@ -295,6 +307,8 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
                     ? `Se evaluarán ${flow.pages} páginas del recorrido.`
                     : <>Pegue la dirección de una página pública. <button type="button" className="ua-link" onClick={() => applyExample('single')} disabled={running}>Probar con un ejemplo</button></>}
                 </p>
+
+                <ContextFields value={ctx} onChange={setCtx} disabled={running} />
 
                 <label className="ua-check">
                   <input type="checkbox" checked={needsLogin} onChange={(e) => setNeedsLogin(e.target.checked)} disabled={running} />

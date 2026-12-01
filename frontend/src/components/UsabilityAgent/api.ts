@@ -1,3 +1,4 @@
+import type { EvaluationContext } from './context';
 import type { EvaluationSummary, FlowStep, JobState, LoginCredentials, Report, StoredReport } from './types';
 
 /** Cliente del backend del agente. */
@@ -19,11 +20,11 @@ export function createApi(apiBaseUrl: string) {
       `${base}/${id}/screenshot/${device}${section ? `/${section}` : ''}`,
 
     /** Las credenciales viajan solo en esta solicitud; el backend no las guarda. */
-    start: (url: string, steps: FlowStep[], credentials?: LoginCredentials) =>
+    start: (url: string, steps: FlowStep[], credentials?: LoginCredentials, context?: EvaluationContext) =>
       fetch(base, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url, ...(steps.length ? { steps } : {}), ...(credentials ? { credentials } : {}) }),
+        body: JSON.stringify({ url, ...(steps.length ? { steps } : {}), ...(credentials ? { credentials } : {}), ...(context ? { context } : {}) }),
       }).then((r) => json<JobState>(r)),
 
     /** Imagen del rediseño; `version` evita que el navegador muestre una anterior guardada en caché. */

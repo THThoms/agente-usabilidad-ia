@@ -1,4 +1,5 @@
 import { ComplianceResult, Framework, ScoreLevel } from './criteria';
+import type { EvaluationContext } from './page-context';
 
 export interface CriterionEvaluation {
   id: string;
@@ -201,6 +202,12 @@ export interface EvaluationReport {
   redesign?: { model: string; createdAt: string };
   /** La página se evaluó después de iniciar sesión (las credenciales no se guardan). */
   login?: { used: true; loginUrl?: string };
+  /** Tipo de página y usuario objetivo elegidos antes de evaluar (informes anteriores no lo tienen). */
+  context?: EvaluationContext;
+  /** Criterios propios del tipo de página (no entran en la nota global). */
+  contextChecks?: CriterionEvaluation[];
+  /** Puntaje 0-100 de esos criterios. */
+  contextScore?: number | null;
   scores: {
     nielsen: number | null;
     gestalt: number | null;
@@ -248,6 +255,7 @@ export interface JourneyReport {
   backlog: SuggestedUserStory[];
   /** Plan de mejora del recorrido completo. */
   recommendations?: ImprovementRecommendation[];
+  context?: EvaluationContext;
 }
 
 export type StoredReport = EvaluationReport | JourneyReport;

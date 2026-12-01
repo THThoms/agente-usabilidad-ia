@@ -1,4 +1,5 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { contextBlock } from '../domain/page-context';
 import { EvaluationReport, ImprovementRecommendation } from '../domain/report.types';
 import { EvaluationStoreService } from './evaluation-store.service';
 import { NvidiaService } from './nvidia.service';
@@ -49,12 +50,12 @@ export class RedesignService {
   }
 }
 
-export function redesignPrompt(report: Pick<EvaluationReport, 'pageTitle' | 'finalUrl'>, recs: ImprovementRecommendation[]): string {
+export function redesignPrompt(report: Pick<EvaluationReport, 'pageTitle' | 'finalUrl' | 'context'>, recs: ImprovementRecommendation[]): string {
   const list = recs.map((r, i) => `${i + 1}. ${r.title} (${r.area}): ${r.actions.join(' ')}`).join('\n');
   return `Eres un diseñador de interfaces senior. La imagen es la primera pantalla (1366 px de ancho) de la página real "${report.pageTitle}" (${report.finalUrl}).
 Tu tarea: reproducir ESA pantalla en HTML y CSS lo más fiel posible (misma distribución, alineación, tamaños, colores, tipografía y textos) y aplicar SOLO estas mejoras de usabilidad:
 ${list}
-
+${report.context ? `\n${contextBlock(report.context)}\nLas mejoras deben verse pensadas para ese usuario (por ejemplo, textos y botones más grandes para adultos mayores).\n` : ''}
 Reglas:
 1. Primero copia fielmente el diseño original (contenedores, tarjetas, fondos, márgenes); no cambies la distribución de lo que no pide ninguna mejora.
 2. Aplica las mejoras que se puedan ver en la pantalla (estructura, contraste, tamaños, foco, etiquetas, jerarquía, textos de ayuda…). Ignora las que no se ven (por ejemplo rendimiento). Los botones e íconos deben mostrar su texto o ícono real mejorado (p. ej. "Ver", "Eliminar"), nunca la palabra "Mejora".

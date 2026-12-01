@@ -10,10 +10,11 @@ import {
   StoredReport,
 } from '../domain/report.types';
 import { gestaltSchema, heuristicSchema, SYNTHESIS_SCHEMA } from '../domain/schemas';
+import { contextCriteria, EvaluationContext } from '../domain/page-context';
 import {
   aggregateJourneyScores, asArray, computeScores, fallbackBacklog, journeyFallbackBacklog, mergeCriteriaRuns, mergeMatrixRuns,
   normalizeBacklog, normalizeCriteria, normalizeMatrix, normalizeRecommendations, summarizePage, weakestPageIndex,
-  fallbackRecommendations, journeyFallbackRecommendations,
+  fallbackRecommendations, journeyFallbackRecommendations, sectionScore,
 } from '../domain/scoring';
 import { EvaluationStoreService, StoredEvaluation } from './evaluation-store.service';
 import { AiResult, AiService } from './ai.service';
@@ -49,6 +50,8 @@ interface Job {
   loginUrl?: string;
   /** El usuario pidió detenerla: se corta en el siguiente punto de avance. */
   cancelled?: boolean;
+  /** Tipo de página y usuario objetivo. */
+  context?: EvaluationContext;
 }
 
 /** Se lanza en el siguiente punto de avance después de que el usuario detiene la evaluación. */
@@ -88,7 +91,7 @@ export class UsabilityAgentService {
   // ------------------------------------------------------------------ trabajos
 
   /** Crea la evaluación y responde al instante; el trabajo sigue en segundo plano. */
-  start(url: string, steps: FlowStep[] = [], credentials?: LoginCredentials): JobState {
+  start(url: string, steps: FlowStep[] = [], credentials?: LoginCredentials, context?: EvaluationContext): JobState {
     if (this.running >= MAX_CONCURRENT && this.waiting.length >= MAX_QUEUE) {
       throw new ServiceUnavailableException('Hay demasiadas evaluaciones en curso. Intente de nuevo en unos minutos.');
     }
@@ -100,7 +103,7 @@ export class UsabilityAgentService {
       id, url, kind: evaluates > 0 || credentials ? 'journey' : 'page', pagesTotal,
       status: 'queued', progress: 0, step: 'En cola…', queuePosition: null, error: null, createdAt: new Date().toISOString(), startedAt: null,
     });
-    const job: Job = { state, url, steps, credentials: credentials ? { ...credentials } : undefined };
+    const job: Job = { state, url, steps, credentials: credentials ? { ...credentials } : undefined, context };
     this.jobs.set(id, job);
 
     const run = () => void this.runJob(id, job);
@@ -239,7 +242,7 @@ export class UsabilityAgentService {
   private async evaluatePage(id: string, job: Job, progress: ProgressFn) {
     const { url, steps } = job;
     const cp = (await this.capture(job, progress, [8, 45]))[0];
-    let report = await this.analyze(id, cp, steps, (frac, text) => progress(within([47, 88], frac), text));
+    let report = await this.analyze(id, cp, steps, (frac, text) => progress(within([47, 88], frac), text), undefined, job.context);
     report = withLogin(report, job);
     await this.saveCheckpoint(report, cp);
     if (REDESIGN_AUTO && this.redesign.available && report.recommendations?.length) {
@@ -292,7 +295,7 @@ export class UsabilityAgentService {
       const span: Span = [within([36, 90], i / n), within([36, 90], (i + 1) / n)];
       let report = await this.analyze(randomUUID(), cp, steps, (frac, text) => progress(within(span, frac), `Página ${i + 1} de ${n} (${cp.label}): ${lower(text)}`), {
         id, index: i, label: cp.label,
-      });
+      }, job.context);
       report = withLogin(report, job);
       await this.saveCheckpoint(report, cp);
       pages.push(report);
@@ -342,6 +345,7 @@ export class UsabilityAgentService {
         const result = await this.ai.generateJson<any>(
           SYSTEM_PROMPT,
           journeySynthesisPrompt({
+            context: job.context,
             startUrl: url,
             journeyScores: { ...scores },
             pages: pages.map((p, i) => ({
@@ -388,6 +392,7 @@ export class UsabilityAgentService {
       executiveSummary,
       backlog,
       recommendations,
+      ...(job.context ? { context: job.context } : {}),
     };
     this.store.saveJourney(journey);
     return journey;
@@ -400,7 +405,9 @@ export class UsabilityAgentService {
     steps: FlowStep[],
     progress: (frac: number, text: string) => void,
     journey?: EvaluationReport['journey'],
+    ctx?: EvaluationContext,
   ): Promise<EvaluationReport> {
+    const typeCriteria = ctx ? contextCriteria(ctx) : [];
     const { snapshot, accessibility } = cp;
     const warnings: string[] = [];
     if (cp.loginWall) {
@@ -423,6 +430,7 @@ export class UsabilityAgentService {
     const isoRuns: CriterionEvaluation[][] = [];
     const gestaltRuns: CriterionEvaluation[][] = [];
     const matrixRuns: MatrixScore[][] = [];
+    const contextRuns: CriterionEvaluation[][] = [];
     let aiUsed = false;
     const models = new Set<string>();
     const fallbackReasons = new Set<string>();
@@ -454,13 +462,20 @@ export class UsabilityAgentService {
           : 'La IA evalúa Nielsen, ISO 9241-210 y Gestalt…');
       const parts: { kind: string; prompt: string; schema: object }[] = split
         ? [
-            { kind: 'Nielsen', prompt: heuristicPrompt(snapshot, accessibility, NIELSEN_HEURISTICS, [], false), schema: heuristicSchema(NIELSEN_HEURISTICS, [], false) },
-            { kind: 'ISO 9241-210 y matriz', prompt: heuristicPrompt(snapshot, accessibility, [], isoVerifiable, true), schema: heuristicSchema([], isoVerifiable, true) },
-            { kind: 'Gestalt', prompt: gestaltPrompt(snapshot, GESTALT_LAWS), schema: gestaltSchema(GESTALT_LAWS) },
+            { kind: 'Nielsen', prompt: heuristicPrompt(snapshot, accessibility, NIELSEN_HEURISTICS, [], false, ctx), schema: heuristicSchema(NIELSEN_HEURISTICS, [], false) },
+            { kind: 'ISO 9241-210 y matriz', prompt: heuristicPrompt(snapshot, accessibility, [], isoVerifiable, true, ctx), schema: heuristicSchema([], isoVerifiable, true) },
+            { kind: 'Gestalt', prompt: gestaltPrompt(snapshot, GESTALT_LAWS, ctx), schema: gestaltSchema(GESTALT_LAWS) },
+            ...(typeCriteria.length
+              ? [{ kind: 'criterios del tipo de página', prompt: heuristicPrompt(snapshot, accessibility, [], [], false, ctx, typeCriteria), schema: heuristicSchema([], [], false, typeCriteria) }]
+              : []),
           ]
         : [
-            { kind: 'Nielsen/ISO', prompt: heuristicPrompt(snapshot, accessibility, NIELSEN_HEURISTICS, isoVerifiable), schema: heuristicSchema(NIELSEN_HEURISTICS, isoVerifiable) },
-            { kind: 'Gestalt', prompt: gestaltPrompt(snapshot, GESTALT_LAWS), schema: gestaltSchema(GESTALT_LAWS) },
+            {
+              kind: 'Nielsen/ISO',
+              prompt: heuristicPrompt(snapshot, accessibility, NIELSEN_HEURISTICS, isoVerifiable, true, ctx, typeCriteria),
+              schema: heuristicSchema(NIELSEN_HEURISTICS, isoVerifiable, true, typeCriteria),
+            },
+            { kind: 'Gestalt', prompt: gestaltPrompt(snapshot, GESTALT_LAWS, ctx), schema: gestaltSchema(GESTALT_LAWS) },
           ];
       const runsResults = await Promise.all(
         Array.from({ length: runCount }, () =>
@@ -490,6 +505,7 @@ export class UsabilityAgentService {
         if (combined.iso) isoRuns.push(normalizeCriteria(ISO_9241_210_PRINCIPLES, asArray(combined.iso)));
         if (combined.courseMatrix) matrixRuns.push(normalizeMatrix(asArray(combined.courseMatrix)));
         if (combined.gestalt) gestaltRuns.push(normalizeCriteria(GESTALT_LAWS, asArray(combined.gestalt)));
+        if (combined.contextChecks && typeCriteria.length) contextRuns.push(normalizeCriteria(typeCriteria, asArray(combined.contextChecks)));
       });
     }
 
@@ -502,6 +518,7 @@ export class UsabilityAgentService {
     const gestalt = g.merged;
     const iso = i.merged;
     const courseMatrix = matrixRuns.length ? mergeMatrixRuns(matrixRuns) : normalizeMatrix([]);
+    const contextChecks = typeCriteria.length ? merge(typeCriteria, contextRuns).merged : [];
 
     // Criterios que la IA omitió (le pasa más al modelo local): se piden de nuevo, solo esos, en una consulta corta
     if (aiUsed) {
@@ -516,14 +533,16 @@ export class UsabilityAgentService {
       const mN = pick(NIELSEN_HEURISTICS, missing(nielsen));
       const mI = pick(isoVerifiable, missing(iso));
       const mG = pick(GESTALT_LAWS, missing(gestalt));
+      const mT = pick(typeCriteria, missing(contextChecks));
       const fixes: Promise<void>[] = [];
-      if (mN.length || mI.length) {
+      if (mN.length || mI.length || mT.length) {
         fixes.push(
-          this.ai.generateJson<any>(SYSTEM_PROMPT, heuristicPrompt(snapshot, accessibility, mN, mI, false), images, heuristicSchema(mN, mI, false))
+          this.ai.generateJson<any>(SYSTEM_PROMPT, heuristicPrompt(snapshot, accessibility, mN, mI, false, ctx, mT), images, heuristicSchema(mN, mI, false, mT))
             .then((r) => {
               const v = track(r);
               apply(nielsen, NIELSEN_HEURISTICS, v?.nielsen);
               apply(iso, ISO_9241_210_PRINCIPLES, v?.iso);
+              if (mT.length) apply(contextChecks, typeCriteria, v?.contextChecks);
             })
             .catch((e) => this.logger.warn(`No se pudieron completar los criterios faltantes: ${e?.message}`)),
         );
@@ -536,7 +555,7 @@ export class UsabilityAgentService {
         );
       }
       if (fixes.length) {
-        progress(0.6, `Completando ${mN.length + mI.length + mG.length} criterio(s) que la IA no evaluó…`);
+        progress(0.6, `Completando ${mN.length + mI.length + mG.length + mT.length} criterio(s) que la IA no evaluó…`);
         await Promise.all(fixes);
       }
     }
@@ -557,12 +576,13 @@ export class UsabilityAgentService {
     if (aiUsed) {
       progress(0.7, 'Redactando resumen ejecutivo e historias de usuario…');
       try {
-        const problems = [...nielsen, ...gestalt, ...iso]
+        const problems = [...nielsen, ...gestalt, ...iso, ...contextChecks]
           .filter((c) => c.result === 'No cumple' || c.result === 'Cumple parcialmente')
           .map(({ id: cid, name, result, severity, evidence, recommendation }) => ({ id: cid, name, result, severity, evidence, recommendation }));
         const synth = track(await this.ai.generateJson<any>(
           SYSTEM_PROMPT,
           synthesisPrompt({
+            context: ctx,
             url: snapshot.finalUrl,
             title: snapshot.title,
             problems,
@@ -619,6 +639,7 @@ export class UsabilityAgentService {
       courseMatrix,
       backlog,
       recommendations,
+      ...(ctx ? { context: ctx, contextChecks, contextScore: sectionScore(contextChecks) } : {}),
       scores,
     };
   }

@@ -1,4 +1,5 @@
 import { COURSE_MATRIX_DIMENSIONS, Criterion } from './criteria';
+import { contextBlock, EvaluationContext } from './page-context';
 import { AccessibilityResult, DomSummary, PageSnapshot } from './report.types';
 
 export const SYSTEM_PROMPT = `Eres un evaluador experto en usabilidad y experiencia de usuario (UX) que realiza inspecciones heurísticas de sitios web para un curso universitario de Interacción Humano-Computador.
@@ -70,6 +71,8 @@ export function heuristicPrompt(
   nielsen: Criterion[],
   iso: Criterion[],
   includeMatrix = true,
+  ctx?: EvaluationContext,
+  contextChecks: Criterion[] = [],
 ): string {
   const sections: string[] = [];
   const example: string[] = [];
@@ -88,8 +91,12 @@ ${COURSE_MATRIX_DIMENSIONS.map((d) => `- ${d.id} | ${d.name}: ${d.lookFor}`).joi
 Esta es una estimación experta desde la inspección, no una prueba con usuarios; justifica cada puntaje.`);
     example.push('  "courseMatrix": [{"id": "M1", "justification": "...", "score": 3}]');
   }
+  if (contextChecks.length) {
+    sections.push(`${letter()}) Evalúa estos criterios propios del tipo de página (mismo formato que las heurísticas):\n${criteriaBlock(contextChecks)}`);
+    example.push(`  "contextChecks": [{"id": "${contextChecks[0].id}", "evidence": "...", "location": "...", "result": "...", "severity": 0, "recommendation": "..."}]`);
+  }
   return `Evalúa la página web mostrada en las capturas (escritorio y móvil; cada una puede venir en varios trozos consecutivos, de arriba hacia abajo).
-
+${ctx ? `\n${contextBlock(ctx)}\n` : ''}
 RESUMEN DEL DOM (extraído automáticamente):
 ${domBlock(snap.dom, snap)}
 
@@ -113,7 +120,7 @@ ${example.join(',\n')}
 Incluye exactamente un elemento por cada id pedido.`;
 }
 
-export function gestaltPrompt(snap: PageSnapshot, gestalt: Criterion[]): string {
+export function gestaltPrompt(snap: PageSnapshot, gestalt: Criterion[], ctx?: EvaluationContext): string {
   const visual = {
     url: snap.finalUrl,
     tamanosFuente: snap.dom.fontSizesPx,
@@ -126,7 +133,7 @@ export function gestaltPrompt(snap: PageSnapshot, gestalt: Criterion[]): string 
   };
   return `Analiza la composición visual de la página en las capturas aplicando las leyes de la Gestalt.
 Céntrate en lo que se VE: agrupación, espaciado, alineación, contraste, jerarquía y consistencia visual.
-
+${ctx ? `\n${contextBlock(ctx)}\n` : ''}
 Datos de estilo extraídos:
 ${JSON.stringify(visual)}
 
@@ -148,9 +155,10 @@ export function synthesisPrompt(input: {
   keyboard: string[];
   performance: Record<string, unknown>;
   scores: Record<string, number | null>;
+  context?: EvaluationContext;
 }): string {
   return `A partir de los hallazgos de una evaluación de usabilidad de ${input.url} ("${input.title}"), redacta:
-
+${input.context ? `\n${contextBlock(input.context)}\nEn el resumen menciona si la página sirve a este usuario para su tarea; las historias deben usar este tipo de usuario y las recomendaciones priorizar lo que más le afecta.\n` : ''}
 1) "executiveSummary": un resumen ejecutivo de 4 a 6 oraciones para el docente: estado general, principales fortalezas, problemas más graves y prioridad de mejora.
 2) "backlog": entre 4 y 10 historias de usuario para el Product Backlog (SCRUM), agrupando hallazgos relacionados. Cada una con:
    - "finding": el problema detectado, breve.
@@ -196,8 +204,10 @@ export function journeySynthesisPrompt(input: {
     keyboard: string[];
   }[];
   journeyScores: Record<string, number | string | null>;
+  context?: EvaluationContext;
 }): string {
   return `Se evaluó un RECORRIDO de usuario de ${input.pages.length} páginas que empieza en ${input.startUrl}.
+${input.context ? `${contextBlock(input.context)}\n` : ''}
 Cada página se evaluó por separado; ahora redacta la visión del recorrido completo:
 
 1) "executiveSummary": 5 a 7 oraciones para el docente: cómo es la experiencia a lo largo del recorrido, en qué paso

@@ -216,7 +216,7 @@ export function buildPerformance(raw: Omit<PerformanceMetrics, 'ratings'>): Perf
 
 // ------------------------------------------------------------------- puntajes
 
-function sectionScore(items: CriterionEvaluation[]): number | null {
+export function sectionScore(items: CriterionEvaluation[]): number | null {
   const pts = items.map((i) => RESULT_POINTS[i.result]).filter((p): p is number => p !== null);
   return pts.length ? Math.round(pts.reduce((a, b) => a + b, 0) / pts.length) : null;
 }

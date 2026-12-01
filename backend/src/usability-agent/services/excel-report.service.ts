@@ -1,8 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import * as ExcelJS from 'exceljs';
-import { ALL_CRITERIA, SCORE_WEIGHTS as WEIGHTS, SEVERITY_LABELS, weightsDescription } from '../domain/criteria';
+import { ALL_CRITERIA, Criterion, SCORE_WEIGHTS as WEIGHTS, SEVERITY_LABELS, weightsDescription } from '../domain/criteria';
 import { CriterionEvaluation, EvaluationReport, ImprovementRecommendation, JourneyReport, SuggestedUserStory } from '../domain/report.types';
 import { isQuickWin } from '../domain/scoring';
+import { contextCriteria, contextSummary, PAGE_PROFILES } from '../domain/page-context';
 import type { StoredEvaluation } from './evaluation-store.service';
 
 /** Capturas por pantalla (una imagen por sección). */
@@ -86,6 +87,13 @@ export class ExcelReportService {
     const nielsenRange = this.criteriaSheet(wb, `${prefix}Nielsen`, 'EVALUACIÓN HEURÍSTICA — 10 HEURÍSTICAS DE JAKOB NIELSEN', report.nielsen);
     const gestaltRange = this.criteriaSheet(wb, `${prefix}Gestalt`, 'EVALUACIÓN VISUAL — LEYES DE LA GESTALT', report.gestalt);
     const isoRange = this.criteriaSheet(wb, `${prefix}ISO 9241-210`, 'ISO 9241-210:2019 — PRINCIPIOS DEL DISEÑO CENTRADO EN EL USUARIO', report.iso, true);
+    if (report.context && report.contextChecks?.length) {
+      this.criteriaSheet(
+        wb, `${prefix}Tipo de página`,
+        `CRITERIOS DEL TIPO DE PÁGINA — ${PAGE_PROFILES[report.context.pageType].label.toUpperCase()} (no entran en la nota global)`,
+        report.contextChecks, false, contextCriteria(report.context),
+      );
+    }
     this.accessibilitySheet(wb, report, prefix);
     const matrixRef = this.matrixSheet(wb, report, prefix);
     const backlog = wb.addWorksheet(`${prefix}Backlog HU`, { views: [{ state: 'frozen', ySplit: 3, showGridLines: false }] });
@@ -235,6 +243,10 @@ export class ExcelReportService {
     const info: [string, string | number][] = [
       ['URL evaluada', r.finalUrl],
       ['Título de la página', r.pageTitle || '—'],
+      ...(r.context ? [['Contexto (tipo de página y usuario)', contextSummary(r.context)] as [string, string]] : []),
+      ...(r.context && r.contextScore !== undefined
+        ? [[`Criterios del tipo de página (${PAGE_PROFILES[r.context.pageType].label})`, `${r.contextScore ?? 'N/A'} / 100 — no entra en la nota global; ver la hoja "${prefixOf(heading)}Tipo de página"`] as [string, string]]
+        : []),
       ['Fecha de evaluación', new Date(r.createdAt).toLocaleString('es-EC', { timeZone: 'America/Guayaquil' })],
       ['Evaluador', r.aiUsed ? `Agente IA (${r.model}) — requiere revisión del equipo` : 'Análisis automático (sin IA)'],
       ['Consistencia de la IA', r.consistency.runs > 1
@@ -358,7 +370,7 @@ export class ExcelReportService {
 
   // ------------------------------------------------------------ Criterios
   /** Devuelve el rango de la columna de puntos, p. ej. "Nielsen!I5:I14", para el resumen. */
-  private criteriaSheet(wb: ExcelJS.Workbook, name: string, heading: string, items: CriterionEvaluation[], iso = false): string {
+  private criteriaSheet(wb: ExcelJS.Workbook, name: string, heading: string, items: CriterionEvaluation[], iso = false, extra: Criterion[] = []): string {
     const ws = wb.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 4, showGridLines: false }] });
     const cols = [
       { h: 'Cód.', w: 9 }, { h: 'Criterio', w: 28 }, { h: 'Descripción', w: 36 }, { h: 'Resultado', w: 18 },
@@ -374,7 +386,7 @@ export class ExcelReportService {
     ws.getCell('A2').font = { italic: true, size: 9 };
     header(ws.getRow(4), cols.map((c) => c.h));
 
-    const descriptions = new Map(ALL_CRITERIA.map((c) => [c.id, c]));
+    const descriptions = new Map([...ALL_CRITERIA, ...extra].map((c) => [c.id, c]));
     const first = 5;
     items.forEach((c, i) => {
       const n = first + i;
@@ -812,4 +824,10 @@ function jpegSize(buf: Buffer): { width: number; height: number } | null {
     i += 2 + len;
   }
   return null;
+}
+
+/** Prefijo de las hojas de una página de recorrido ("P1 · Carrito" → "P1 "); vacío en un informe suelto. */
+function prefixOf(heading?: string): string {
+  const m = heading ? /^(P\d+) ·/.exec(heading) : null;
+  return m ? `${m[1]} ` : '';
 }
