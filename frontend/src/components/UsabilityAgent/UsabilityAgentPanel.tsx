@@ -6,7 +6,7 @@ import HistoryView from './HistoryView';
 import JourneyView from './JourneyView';
 import ReportView from './ReportView';
 import { isJourney, type FlowStep, type JobState, type LoginCredentials, type StoredReport } from './types';
-import { Alert, Icon } from './ui';
+import { Alert, formatDuration, Icon } from './ui';
 import './UsabilityAgentPanel.css';
 
 interface Props {
@@ -20,11 +20,53 @@ type View = 'evaluar' | 'historial';
 function phases(job: JobState) {
   const list = job.kind === 'journey'
     ? [{ label: 'Recorrer y capturar', until: 36 }, { label: `Analizar ${job.pagesTotal} páginas`, until: 92 }, { label: 'Síntesis del recorrido', until: 100 }]
-    : [{ label: 'Capturar la página', until: 50 }, { label: 'Evaluación con IA', until: 83 }, { label: 'Resumen y backlog', until: 100 }];
+    : [
+        { label: 'Capturar la página', until: 46 }, { label: 'Evaluación con IA', until: 76 },
+        { label: 'Recomendaciones', until: 89 }, { label: 'Imagen con mejoras', until: 100 },
+      ];
   return list.map((p, i) => {
     const from = i ? list[i - 1].until : 0;
     return { ...p, state: job.progress >= p.until ? 'done' : job.progress >= from ? 'active' : 'todo' };
   });
+}
+
+/**
+ * Tiempo restante estimado (segundos). Al inicio se usa una duración típica (≈ 2,5 min por página);
+ * a medida que avanza pesa más la velocidad real medida (tiempo transcurrido / porcentaje).
+ */
+export function estimateRemaining(job: Pick<JobState, 'kind' | 'pagesTotal' | 'progress'>, elapsedSec: number): number {
+  const typical = job.kind === 'journey' ? 60 + 100 * job.pagesTotal : 150;
+  const byTypical = Math.max(typical - elapsedSec, 20);
+  const p = job.progress;
+  if (p < 8 || elapsedSec < 10) return byTypical;
+  const byRate = (elapsedSec * (100 - p)) / p;
+  const w = Math.min(1, p / 60);
+  return Math.max(5, Math.round(w * byRate + (1 - w) * byTypical));
+}
+
+/** Cronómetro de la evaluación en curso: transcurrido y restante estimado (sin saltos bruscos hacia arriba). */
+function useEta(job: JobState | null) {
+  const [now, setNow] = useState(() => Date.now());
+  const since = useRef<number | null>(null);
+  const shown = useRef<number | null>(null);
+  const active = job?.status === 'running';
+  useEffect(() => {
+    if (!active) return;
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [active]);
+  if (!job || job.status !== 'running') {
+    since.current = null;
+    shown.current = null;
+    return null;
+  }
+  since.current ??= Date.now();
+  const elapsed = (now - since.current) / 1000;
+  let remaining = estimateRemaining(job, elapsed);
+  // Evita que el número suba y baje: solo sube si la diferencia es grande
+  if (shown.current !== null && remaining > shown.current && remaining < shown.current + 20) remaining = shown.current;
+  shown.current = remaining;
+  return { elapsed, remaining };
 }
 
 export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
@@ -55,6 +97,7 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
   const flow = useMemo(() => parseFlow(flowText), [flowText]);
   const running = job?.status === 'queued' || job?.status === 'running';
   const loginIncomplete = needsLogin && (!username.trim() || !password);
+  const eta = useEta(job);
 
   useEffect(() => () => stopWatching.current(), []);
 
@@ -266,6 +309,16 @@ export default function UsabilityAgentPanel({ apiBaseUrl }: Props) {
                   <div className="ua-progress-bar" role="progressbar" aria-label="Progreso" aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress}>
                     <div style={{ width: `${job.progress}%` }} />
                   </div>
+                  <p className="ua-eta">
+                    {eta ? (
+                      <>
+                        <span>Tiempo transcurrido: <b>{formatDuration(eta.elapsed)}</b></span>
+                        <span>{job.progress >= 97 ? 'Terminando…' : <>Faltan aprox. <b>{formatDuration(eta.remaining)}</b></>}</span>
+                      </>
+                    ) : (
+                      <span>{job.queuePosition ? `Esperando turno (posición ${job.queuePosition})…` : 'Preparando…'}</span>
+                    )}
+                  </p>
                   <ol className="ua-stepper">
                     {phases(job).map((p, i) => (
                       <li key={p.label} className={p.state}>

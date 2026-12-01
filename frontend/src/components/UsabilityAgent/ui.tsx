@@ -124,3 +124,10 @@ export function Warnings({ items }: { items: string[] }) {
 export function formatDate(iso: string, short = false) {
   return new Date(iso).toLocaleString('es-EC', short ? { dateStyle: 'short', timeStyle: 'short' } : { dateStyle: 'long', timeStyle: 'short' });
 }
+
+/** 95 → "1 min 35 s". */
+export function formatDuration(sec: number): string {
+  const s = Math.max(0, Math.round(sec));
+  const m = Math.floor(s / 60);
+  return m ? `${m} min${s % 60 ? ` ${s % 60} s` : ''}` : `${s} s`;
+}

@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Api } from './api';
 import type { Report } from './types';
-import { Alert, Icon } from './ui';
+import { Alert, formatDuration, Icon } from './ui';
 
 /**
  * "Así se vería con las mejoras": la primera pantalla real junto a una maqueta generada por IA
@@ -12,6 +12,13 @@ export default function Redesign({ report, api }: { report: Report; api: Api }) 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [view, setView] = useState<'despues' | 'antes'>('despues');
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    if (!busy) return;
+    setElapsed(0);
+    const t = window.setInterval(() => setElapsed((e) => e + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [busy]);
 
   if (!report.recommendations?.length) return null;
   const before = api.screenshotUrl(report.id, 'desktop', report.screenshots?.desktop ? 1 : undefined);
@@ -42,9 +49,15 @@ export default function Redesign({ report, api }: { report: Report; api: Api }) 
           </p>
         </div>
         <button type="button" className="ua-btn ua-btn-ghost ua-btn-small" onClick={generate} disabled={busy}>
-          <Icon name="refresh" size={15} /> {busy ? 'Generando… (1-3 min)' : meta ? 'Generar otra versión' : 'Generar imagen'}
+          <Icon name="refresh" size={15} /> {busy ? 'Generando…' : meta ? 'Generar otra versión' : 'Generar imagen'}
         </button>
       </div>
+      {busy && (
+        <div className="ua-redesign-busy" role="status">
+          <div className="ua-progress-bar ua-indeterminate" aria-hidden="true"><div /></div>
+          <span className="ua-muted">Dibujando la propuesta… {formatDuration(elapsed)} (suele tardar entre 20 s y 1 min)</span>
+        </div>
+      )}
       {error && <Alert kind="error">{error}</Alert>}
       {meta && (
         <>
