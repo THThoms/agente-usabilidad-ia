@@ -73,7 +73,7 @@
   \label{#4}
 \end{figure}}
 
-\newcommand{\urlrepositorio}{Repositorio Git local del proyecto (rama \texttt{main}).}
+\newcommand{\urlrepositorio}{\url{https://github.com/THThoms/agente-usabilidad-ia}}
 
 \begin{document}
 \begin{center}
@@ -88,7 +88,7 @@
 \textbf{Asignatura:} & Interacción Humano / Computador \\
 \textbf{Docente:} & Ing. José Rubén Caiza Caizabuano, Mg. \\
 \textbf{Nivel y paralelo:} & Quinto -- B \\
-\textbf{Autor:} & Solís Salinas Mario Tomás \\
+\textbf{Integrantes:} & Bejarano Masabanda Carlos Fabián; Guatemal Avilez Bryan Stalin; Molina Núñez Karen Valeria; Solís Salinas Mario Tomás. \\
 \textbf{Periodo de desarrollo:} & 26 de septiembre al 1 de diciembre de 2026 \\
 \textbf{Código fuente:} & \urlrepositorio \\
 \end{tabularx}
@@ -205,15 +205,15 @@ Las actividades siguen el orden real del desarrollo; cada una corresponde a uno 
 (Anexo~\ref{anx:commits}).
 
 \subsubsection{Actividad 1 --- Puesta en marcha y revisión del estado inicial (26 de septiembre)}
-Partí de un módulo con backend NestJS y frontend Vite que ya capturaba una página y consultaba a Gemini. Lo primero fue
+Partimos de un módulo con backend NestJS y frontend Vite que ya capturaba una página y consultaba a Gemini. Lo primero fue
 inicializarlo comprobando que los puertos no estuvieran ocupados por otros proyectos; por eso el backend usa el puerto 3100
-y el frontend el 5180, con \texttt{strictPort} para que Vite falle en lugar de cambiar de puerto sin avisar. Luego revisé el
-código y elaboré una lista de mejoras, separando las de seguridad, las de confiabilidad del resultado y las de experiencia
+y el frontend el 5180, con \texttt{strictPort} para que Vite falle en lugar de cambiar de puerto sin avisar. Luego revisamos el
+código y elaboramos una lista de mejoras, separando las de seguridad, las de confiabilidad del resultado y las de experiencia
 de uso.
 
 \subsubsection{Actividad 2 --- Seguridad, puntajes por reglas y persistencia (26 de septiembre)}
 \paragraph{Protección SSRF.} Como el agente abre cualquier URL que escriba el usuario, podía usarse para ver la red
-interna del servidor. Implementé un proxy local por el que pasa todo el tráfico del navegador: resuelve el DNS, rechaza
+interna del servidor. Implementamos un proxy local por el que pasa todo el tráfico del navegador: resuelve el DNS, rechaza
 direcciones privadas (IPv4, IPv6, IPv4 mapeada, metadatos de nube) y se conecta a la IP ya validada; así también se
 bloquean las redirecciones y los recursos embebidos \cite{owaspssrf}.
 
@@ -238,36 +238,36 @@ Matriz del curso (6 dimensiones) & 10\,\% & Escala 1--5 llevada a 0--100 \\ \bot
 
 \paragraph{Cola, historial y PDF.} La evaluación pasó a ejecutarse en segundo plano con un límite de evaluaciones
 simultáneas y una cola con tamaño máximo; el progreso se envía al navegador por SSE. Los informes se guardan en SQLite y
-las capturas como archivos, de modo que sobreviven a un reinicio. Además del Excel ya existente, agregué un informe PDF
+las capturas como archivos, de modo que sobreviven a un reinicio. Además del Excel ya existente, agregamos un informe PDF
 generado con el mismo Chromium, sin JavaScript ni red y escapando todo el texto que viene de la página o de la IA.
 
 \subsubsection{Actividad 3 --- Interfaz: informe, historial y comparación (26 de septiembre)}
-Construí la vista del informe con pestañas por marco (Resumen, Nielsen, Gestalt, ISO, Accesibilidad, Backlog y
+Construimos la vista del informe con pestañas por marco (Resumen, Nielsen, Gestalt, ISO, Accesibilidad, Backlog y
 Capturas), el historial de evaluaciones y la comparación de dos evaluaciones, pensada para medir el antes y el después de
 un sprint. También un editor de flujos previos (\texttt{click}, \texttt{fill}, \texttt{press}, \texttt{wait}, \texttt{goto})
 para llegar a páginas internas.
 
 \subsubsection{Actividad 4 --- Recorridos y prueba de teclado (26 de septiembre)}
 Con el paso \texttt{evaluar} un mismo flujo puede evaluar varias páginas conservando la sesión del navegador; el informe
-del recorrido muestra el promedio, la página más débil y una síntesis general. Agregué una prueba de navegación con la
+del recorrido muestra el promedio, la página más débil y una síntesis general. Agregamos una prueba de navegación con la
 tecla Tab que detecta elementos sin foco visible (WCAG 2.4.7), trampas de foco (2.1.2) y la ausencia del enlace para saltar
-al contenido (2.4.1). En la misma etapa rediseñé la estética del panel.
+al contenido (2.4.1). En la misma etapa rediseñamos la estética del panel.
 
 \subsubsection{Actividad 5 --- IA de respaldo y sitios protegidos (27 de septiembre)}
-Gemini tiene cuota limitada, así que diseñé una cadena de respaldo: cada consulta que falla por cuota, error del servidor
-o falta de red pasa sola a un modelo local servido por LM Studio, y el informe indica qué modelo respondió. Elegí Qwen 3.5
+Gemini tiene cuota limitada, así que diseñamos una cadena de respaldo: cada consulta que falla por cuota, error del servidor
+o falta de red pasa sola a un modelo local servido por LM Studio, y el informe indica qué modelo respondió. Elegimos Qwen 3.5
 de 9B parámetros con visión porque cabe en 8 GB de VRAM.
 
 Durante las pruebas apareció un error en un sitio con \emph{Content-Security-Policy} estricta, que bloqueaba el script de
 axe-core; se resolvió desactivando la CSP solo en el navegador del agente. También se planteó la posibilidad de saltar las
-verificaciones anti-bots (por ejemplo, la pantalla ``Just a moment\ldots'' de Cloudflare). Decidí no hacerlo: el agente
+verificaciones anti-bots (por ejemplo, la pantalla ``Just a moment\ldots'' de Cloudflare). Decidimos no hacerlo: el agente
 detecta esas pantallas, espera unos segundos por si se resuelven solas y, si no, se detiene con un mensaje claro. Además de
 ser lo correcto, evaluar esa pantalla produciría un informe falso.
 
 \subsubsection{Actividad 6 --- Capturas detalladas e interfaz más simple (29 de septiembre)}
 Las capturas de escritorio se mostraban como una imagen muy alta e ilegible. Ahora se guardan por secciones, una pantalla
 por imagen y al doble de resolución, mientras la IA recibe trozos a resolución normal para no gastar más tokens. También
-simplifiqué la interfaz: barra superior horizontal, un solo campo para la URL, las opciones avanzadas plegadas y sin el
+simplificamos la interfaz: barra superior horizontal, un solo campo para la URL, las opciones avanzadas plegadas y sin el
 panel de evaluaciones recientes, que repetía el historial (figura~\ref{fig:form}).
 
 \captura[0.85]{01_formulario_login.png}{Formulario de nueva evaluación con la opción de inicio de sesión activada.}{fig:form}
@@ -277,7 +277,7 @@ El informe pasó a incluir un plan de mejora: cada recomendación indica el prob
 área, el impacto y el esfuerzo; las de impacto medio o alto y poco esfuerzo se marcan como \emph{Mejora rápida}
 (figura~\ref{fig:recs}). Las recomendaciones aparecen también en una hoja del Excel y en el PDF.
 
-En la misma jornada optimicé el modelo local: detección automática de un modelo con visión (uno de los modelos instalados
+En la misma jornada optimizamos el modelo local: detección automática de un modelo con visión (uno de los modelos instalados
 no podía ver imágenes y daba resultados sin sentido), contexto de 32\,768 tokens, una consulta a la vez, razonamiento
 interno desactivado y consultas divididas por marco para que cada una quepa en memoria. También se admitieron varias claves
 de Gemini que se usan en orden cuando una agota su cuota.
@@ -285,16 +285,16 @@ de Gemini que se usan en orden cuando una agota su cuota.
 \captura[0.9]{05_recomendaciones.png}{Recomendaciones priorizadas por impacto y esfuerzo.}{fig:recs}
 
 \subsubsection{Actividad 8 --- NVIDIA y la imagen del rediseño (1 de diciembre)}
-Incorporé NVIDIA NIM como segundo proveedor, de modo que el orden quedó Gemini $\rightarrow$ NVIDIA $\rightarrow$ modelo
+Incorporamos NVIDIA NIM como segundo proveedor, de modo que el orden quedó Gemini $\rightarrow$ NVIDIA $\rightarrow$ modelo
 local. Para el modelo de NVIDIA fue necesario desactivar su modo de ``pensamiento'', porque consumía todos los tokens antes
 de responder.
 
-La parte más interesante fue la imagen ``así se vería con las mejoras''. Primero probé un generador de imágenes, pero ese
+La parte más interesante fue la imagen ``así se vería con las mejoras''. Primero probamos un generador de imágenes, pero ese
 servicio solo aceptaba imágenes de ejemplo y, en general, estos modelos deforman los textos. La solución fue otra: un
 modelo con visión mira la primera pantalla real y \textbf{escribe esa misma pantalla en HTML y CSS aplicando las
 recomendaciones}; Chromium la dibuja sin JavaScript ni acceso a la red y se guarda la captura. Cada cambio lleva una etiqueta
 verde ``Mejora N'' que corresponde a la recomendación N. Las primeras versiones repetían etiquetas o cambiaban más de la
-cuenta; ajusté las reglas del \emph{prompt} hasta que la maqueta conservó el diseño original y marcó cada mejora una sola
+cuenta; ajustamos las reglas del \emph{prompt} hasta que la maqueta conservó el diseño original y marcó cada mejora una sola
 vez (figura~\ref{fig:antesdespues}).
 
 \begin{lstlisting}[caption={Reglas principales del \emph{prompt} del rediseño (extracto).},label={lst:prompt}]
@@ -318,12 +318,12 @@ vez (figura~\ref{fig:antesdespues}).
 \end{figure}
 
 \subsubsection{Actividad 9 --- Evaluación con inicio de sesión y paneles internos (1 de diciembre)}
-Muchas aplicaciones muestran lo importante después de iniciar sesión. Agregué la opción ``La página requiere iniciar
+Muchas aplicaciones muestran lo importante después de iniciar sesión. Agregamos la opción ``La página requiere iniciar
 sesión'' con usuario, contraseña y, opcionalmente, la URL de la página de acceso. Las credenciales tienen un tratamiento
 especial:
 \begin{itemize}
   \item Solo existen en memoria mientras se captura la página; se borran apenas termina, aun si hay un error.
-  \item No se guardan en la base de datos, el informe, el Excel, el PDF ni los registros. Después de cada prueba busqué la
+  \item No se guardan en la base de datos, el informe, el Excel, el PDF ni los registros. Después de cada prueba buscamos la
   contraseña en todos esos lugares y no apareció.
   \item Si el sitio rechaza el acceso se hace un solo intento, para no bloquear la cuenta.
 \end{itemize}
@@ -343,7 +343,7 @@ hizo un solo inicio de sesión y no tocó esos enlaces.
 Como una evaluación completa tarda unos minutos, la barra de progreso muestra ahora el porcentaje, las fases y solo el
 tiempo restante aproximado, que se ajusta a la velocidad real medida. La evaluación se puede detener con un botón (no se
 guarda nada de lo avanzado) y, si se recarga la página, la interfaz retoma la evaluación que sigue corriendo en el servidor
-en lugar de empezar de nuevo. Finalmente organicé el
+en lugar de empezar de nuevo. Finalmente organizamos el
 repositorio con un \emph{commit} por etapa y la fecha real en que se hizo cada una.
 
 \subsection{Resultados obtenidos}
@@ -405,6 +405,8 @@ coincide consigo misma, y por eso el Excel es editable y recalcula la nota si el
   privilegio y sin almacenarlas.
   \item \textbf{Resolución de problemas:} cambiar de estrategia cuando una idea no funcionó, como con el generador de
   imágenes, reemplazado por el rediseño en HTML.
+  \item \textbf{Trabajo en equipo:} repartir el desarrollo, la verificación y la documentación entre los cuatro
+  integrantes y revisar los cambios de los demás antes de integrarlos.
   \item \textbf{Comunicación:} redactar mensajes de error y avisos comprensibles para personas que no son técnicas.
 \end{itemize}
 
